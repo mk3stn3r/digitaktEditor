@@ -1,0 +1,16 @@
+/* The manual: A4, one column. */
+@page{size:A4;margin:17mm 16mm 16mm}
+*{box-sizing:border-box}
+body{font:10.6pt/1.5 "Liberation Sans","DejaVu Sans",sans-serif;color:#1c2126;margin:0}
+h1{font-size:23pt;line-height:1.2;margin:0 0 5mm;border-bottom:3px solid #ff7a1a;padding-bottom:3mm}
+h2{font-size:15.5pt;margin:9mm 0 3mm;border-bottom:1px solid #cfd5da;padding-bottom:1mm;break-after:avoid}
+h3{font-size:12pt;margin:6mm 0 2mm;break-after:avoid}
+p{break-inside:avoid} li{orphans:3;widows:3} ul,ol{padding-left:6mm;margin:2mm 0} li{margin:1mm 0}
+img{max-width:100%;max-height:118mm;display:block;margin:4mm auto;border-radius:3px;break-inside:avoid}
+p:has(>img),figure{break-inside:avoid;margin:0} figcaption{display:none}
+table{border-collapse:collapse;width:100%;margin:3mm 0;font-size:9.6pt}
+th,td{border:1px solid #cfd5da;padding:1.4mm 2mm;text-align:left;vertical-align:top} th{background:#eef1f3}
+tr{break-inside:avoid}
+code{font:0.88em "DejaVu Sans Mono",monospace;background:#eef1f3;padding:.2mm 1mm;border-radius:2px}
+a{color:#b34700;text-decoration:none}
+p:has(+ul),p:has(+ol),p:has(+table),p:has(+figure),p:has(+p>img){break-after:avoid}

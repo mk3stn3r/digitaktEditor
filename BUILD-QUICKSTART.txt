@@ -1,14 +1,29 @@
 Linux Mint / Ubuntu, from a clean machine:
 
-  sudo apt install build-essential cmake git \
-       libasound2-dev libx11-dev libxext-dev libxinerama-dev libxrandr-dev \
+  sudo apt install build-essential cmake git pkg-config \
+       libasound2-dev libncurses-dev \
+       libx11-dev libxext-dev libxinerama-dev libxrandr-dev \
        libxcursor-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev
 
-  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-  cmake --build build -j$(nproc)
-  cd build && ctest --output-on-failure && cd ..
+One version:
 
-  "build/DigitaktPatternEditor_artefacts/Release/Digitakt Pattern Editor"
+  ./build.sh x11       the window           dist/Digitakt Pattern Editor
+  ./build.sh tui       for the terminal     dist/digitakt-tui
+  ./build.sh web       for the browser      dist/digitakt-web
+  ./build.sh vsti      VST3 instrument      dist/Digitakt Pattern Editor.vst3
 
-JUCE downloads automatically on the first configure (~200 MB). To use an
-existing checkout instead:  cmake -S . -B build -DJUCE_PATH=/path/to/JUCE
+All four:
+
+  ./build.sh all
+
+Manual and cheat sheet as PDF (sudo apt install pandoc chromium):
+
+  ./build.sh docs
+
+Add --install to copy the VST3 to ~/.vst3 and the programs to ~/.local/bin,
+--clean to start over, --tests to run the tests, -j1 if memory runs out.
+
+How much of this machine it needs (./build.sh bench, then dist/dtk-bench).
+Raspberry Pi: see "Hardware requirements" in README.md.
+
+JUCE (~200 MB) and Ableton Link are downloaded once.

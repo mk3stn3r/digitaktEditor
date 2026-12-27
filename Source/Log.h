@@ -16,6 +16,13 @@ namespace dtklog
     /** Opens the log and installs the crash handler. Safe to call twice. */
     void start();
 
+    /** The same for a plugin: its own file, nothing on stderr, and no crash
+        handler - a crash in a DAW is the DAW's to report. */
+    void startInPlugin();
+
+    /** Called first when the program crashes, e.g. to give back a terminal. */
+    void setCrashHook (void (*) ());
+
     /** Where the log is written. */
     juce::File file();
 

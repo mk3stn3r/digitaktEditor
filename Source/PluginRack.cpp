@@ -347,7 +347,9 @@ const juce::MidiBuffer& PluginRack::pendingMidi (int slot) const
 }
 
 void PluginRack::renderAndMix (float* const* out, int numChannels,
-                               int numSamples, float masterGain)
+                               int numSamples, float masterGain,
+                               juce::AudioBuffer<float>* stemBuses,
+                               int firstStemChannel)
 {
     // A try-lock: if the message thread is swapping a plugin, this block gets
     // no plugin audio rather than a blocked audio thread.
@@ -356,8 +358,11 @@ void PluginRack::renderAndMix (float* const* out, int numChannels,
 
     const juce::ScopedNoDenormals noDenormals;
 
+    int slotIndex = -1;
+
     for (auto& s : slots)
     {
+        ++slotIndex;
         if (s.plugin == nullptr) continue;
 
         if (s.scratch.getNumSamples() < numSamples)
@@ -388,6 +393,25 @@ void PluginRack::renderAndMix (float* const* out, int numChannels,
             juce::FloatVectorOperations::addWithMultiply (out[ch],
                                                           view.getReadPointer (src),
                                                           g, numSamples);
+        }
+
+        // The same signal again, on its own bus, for whoever is recording.
+        // The gain matches the one above, so a stem is what that instrument
+        // actually contributed - not what it would have contributed at unity.
+        if (stemBuses != nullptr)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const int dest = firstStemChannel + 2 * slotIndex + ch;
+                if (dest < 0 || dest >= stemBuses->getNumChannels()) continue;
+
+                const int src = juce::jmin (ch, view.getNumChannels() - 1);
+                if (src < 0) continue;
+
+                juce::FloatVectorOperations::addWithMultiply (
+                    stemBuses->getWritePointer (dest),
+                    view.getReadPointer (src), g, numSamples);
+            }
         }
     }
 }

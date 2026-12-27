@@ -1,5 +1,7 @@
 #include "PoolPanel.h"
 
+#include <cmath>
+
 namespace
 {
     const juce::Colour bgColour   { 0xff1b1d21 };
@@ -40,7 +42,110 @@ PoolPanel::PoolPanel (SamplePool& p, SequencerEngine& e) : pool (p), engine (e)
     hint.setText ("Drop audio files onto a slot to load it. Double-click to audition. "
                   "Slots highlighted in green are used by the loaded pattern.",
                   juce::dontSendNotification);
+
+    addAndMakeVisible (procHeader);
+    procHeader.setColour (juce::Label::textColourId, textCol);
+    procHeader.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+
+    auto addKnob = [this] (Knob& k, const juce::String& name,
+                           double lo, double hi, double step,
+                           const juce::String& suffix)
+    {
+        addAndMakeVisible (k.slider);
+        k.slider.setRange (lo, hi, step);
+        k.slider.setTextValueSuffix (suffix);
+        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 62, 16);
+        k.slider.onValueChange = [this] { applyProcessing(); };
+
+        addAndMakeVisible (k.label);
+        k.label.setText (name, juce::dontSendNotification);
+        k.label.setColour (juce::Label::textColourId, textDim);
+        k.label.setFont (juce::FontOptions (10.5f));
+        k.label.setJustificationType (juce::Justification::centred);
+    };
+
+    // Seconds for the time stages, so a value means the same thing whatever
+    // the sample's length or the device's rate.
+    addKnob (attack,  "Attack",  0.0, 2.0, 0.005, " s");
+    addKnob (decay,   "Decay",   0.0, 4.0, 0.005, " s");
+    addKnob (sustain, "Sustain", 0.0, 1.0, 0.01,  "");
+    addKnob (release, "Release", 0.0, 4.0, 0.005, " s");
+    addKnob (pitch,   "Pitch",   (double) dtk::SlotProcessing::minPitch,
+                                 (double) dtk::SlotProcessing::maxPitch, 1.0, " st");
+
+    addAndMakeVisible (reverseToggle);
+    reverseToggle.onClick = [this] { applyProcessing(); };
+
+    addAndMakeVisible (resetProcButton);
+    resetProcButton.onClick = [this]
+    {
+        const int slot = processingSlot();
+        if (slot < 0) return;
+        pool.setProcessing (slot, {});
+        refreshProcessing();
+        refresh();
+        if (listener != nullptr) listener->poolChanged();
+    };
+
     refresh();
+    refreshProcessing();
+}
+
+int PoolPanel::processingSlot() const
+{
+    const int row = list.getSelectedRow();
+    if (row < SamplePool::firstUsableSlot || row > SamplePool::lastUsableSlot)
+        return -1;
+    return pool.slot (row).empty() ? -1 : row;
+}
+
+void PoolPanel::selectedRowsChanged (int) { refreshProcessing(); }
+
+void PoolPanel::refreshProcessing()
+{
+    const int slot = processingSlot();
+    const bool live = slot >= 0;
+
+    procHeader.setText (live ? "Slot " + juce::String (slot) + " - "
+                                   + pool.slot (slot).name
+                             : "Select a loaded slot to shape it",
+                        juce::dontSendNotification);
+
+    for (auto* k : { &attack, &decay, &sustain, &release, &pitch })
+        k->slider.setEnabled (live);
+    reverseToggle.setEnabled (live);
+    resetProcButton.setEnabled (live);
+
+    const auto p = live ? pool.processing (slot) : dtk::SlotProcessing {};
+
+    // Writing the controls must not look like the user turning them.
+    const juce::ScopedValueSetter<bool> guard (updatingProcessing, true);
+    attack .slider.setValue (p.envelope.attack,  juce::dontSendNotification);
+    decay  .slider.setValue (p.envelope.decay,   juce::dontSendNotification);
+    sustain.slider.setValue (p.envelope.sustain, juce::dontSendNotification);
+    release.slider.setValue (p.envelope.release, juce::dontSendNotification);
+    pitch  .slider.setValue ((double) p.pitchSemitones, juce::dontSendNotification);
+    reverseToggle.setToggleState (p.reversed, juce::dontSendNotification);
+}
+
+void PoolPanel::applyProcessing()
+{
+    if (updatingProcessing) return;
+
+    const int slot = processingSlot();
+    if (slot < 0) return;
+
+    dtk::SlotProcessing p = pool.processing (slot);
+    p.envelope.attack  = attack .slider.getValue();
+    p.envelope.decay   = decay  .slider.getValue();
+    p.envelope.sustain = sustain.slider.getValue();
+    p.envelope.release = release.slider.getValue();
+    p.pitchSemitones   = (int) std::lround (pitch.slider.getValue());
+    p.reversed         = reverseToggle.getToggleState();
+
+    pool.setProcessing (slot, p);
+    refresh();
+    if (listener != nullptr) listener->poolChanged();
 }
 
 void PoolPanel::setSlotsInUse (const std::vector<int>& used)
@@ -73,7 +178,29 @@ void PoolPanel::resized()
     header.setBounds (area.removeFromTop (20));
     hint.setBounds (area.removeFromBottom (18));
     area.removeFromBottom (4);
+
+    // The processing strip sits under the list: the slot you picked above is
+    // the one the knobs act on, so the eye travels the same way the edit does.
+    auto strip = area.removeFromBottom (112);
+    area.removeFromBottom (6);
     list.setBounds (area);
+
+    procHeader.setBounds (strip.removeFromTop (18));
+    strip.removeFromTop (2);
+
+    auto knobRow = strip.removeFromTop (76);
+    for (auto* k : { &attack, &decay, &sustain, &release, &pitch })
+    {
+        auto cell = knobRow.removeFromLeft (76);
+        k->label.setBounds (cell.removeFromBottom (14));
+        k->slider.setBounds (cell.reduced (2, 0));
+    }
+
+    knobRow.removeFromLeft (12);
+    auto side = knobRow.removeFromLeft (120);
+    reverseToggle  .setBounds (side.removeFromTop (26));
+    side.removeFromTop (4);
+    resetProcButton.setBounds (side.removeFromTop (26).withWidth (80));
 }
 
 //==============================================================================
@@ -201,6 +328,7 @@ void PoolPanel::loadFiles (const juce::StringArray& paths, int firstSlot)
     }
 
     refresh();
+    refreshProcessing();
     if (listener != nullptr)
     {
         listener->poolChanged();
@@ -236,5 +364,6 @@ void PoolPanel::clearSelected()
         pool.clearSlot (list.getSelectedRow (i));
 
     refresh();
+    refreshProcessing();
     if (listener != nullptr) listener->poolChanged();
 }

@@ -169,7 +169,7 @@ InstrumentsPanel::InstrumentsPanel (PluginRack& r) : rack (r)
         "To resample an instrument into one of the Digitakt's eight audio tracks:\n"
         "  1. Digitakt: SETTINGS > SYSTEM > USB CONFIG = USB AUDIO/MIDI.\n"
         "     This needs OS 1.20 or later; plain USB MIDI carries no audio.\n"
-        "  2. Press Audio... in the toolbar and pick the Digitakt as the output\n"
+        "  2. Open File > Settings and pick the Digitakt as the output\n"
         "     device. Its USB input is mixed into Main - check the level under\n"
         "     SETTINGS > AUDIO ROUTING if you hear nothing.\n"
         "  3. Turn 'Sample tracks to the output' off, so only the instrument\n"
@@ -466,4 +466,51 @@ void InstrumentsPanel::openEditor (int slot)
                 if (auto* self = safe.getComponent()) self->closeEditor (slot);
             });
         });
+}
+
+//==============================================================================
+void InstrumentsPanel::saveInstruments (juce::ValueTree& into)
+{
+    for (int i = 0; i < PluginRack::numSlots; ++i)
+    {
+        auto* plugin = rack.instance (i);
+        if (plugin == nullptr) continue;
+
+        juce::ValueTree t ("INSTRUMENT");
+        t.setProperty ("slot", i, nullptr);
+        if (auto xml = plugin->getPluginDescription().createXml())
+            t.setProperty ("plugin", xml->toString(), nullptr);
+        juce::MemoryBlock state;
+        plugin->getStateInformation (state);
+        t.setProperty ("state", juce::var (std::move (state)), nullptr);
+        into.appendChild (t, nullptr);
+    }
+}
+
+juce::StringArray InstrumentsPanel::loadInstruments (const juce::ValueTree& from)
+{
+    juce::StringArray problems;
+    closeAllEditors();
+    rack.clearAll();
+
+    for (const auto& t : from)
+    {
+        if (! t.hasType ("INSTRUMENT")) continue;
+        const int slot = t["slot"];
+        juce::PluginDescription description;
+        const auto xml = juce::parseXML (t["plugin"].toString());
+        if (xml == nullptr || ! description.loadFromXml (*xml)) continue;
+
+        juce::String error;
+        if (! rack.loadPlugin (slot, description, formats, error))
+        {
+            problems.add ("M" + juce::String (slot + 1) + " needs " + description.name);
+            continue;
+        }
+        if (auto* plugin = rack.instance (slot))
+            if (auto* state = t["state"].getBinaryData())
+                plugin->setStateInformation (state->getData(), (int) state->getSize());
+    }
+    refresh();
+    return problems;
 }

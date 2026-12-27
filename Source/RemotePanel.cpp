@@ -75,7 +75,7 @@ RemotePanel::RemotePanel()
         juce::AlertWindow::showOkCancelBox (
             juce::MessageBoxIconType::WarningIcon, "Auto-send overwrites a slot",
             "With this on, the editor uploads the pattern to the slot shown in "
-            "the toolbar two seconds after you stop editing.\n\n"
+            "the Slot field two seconds after you stop editing.\n\n"
             "That overwrites whatever is in that slot on the Digitakt, every "
             "time, with no further prompting. Point the Slot field at a scratch "
             "pattern before arming this.\n\n"
@@ -154,7 +154,7 @@ void RemotePanel::setConnected (bool midiOutOpen, const juce::String& portName)
 {
     connectionLabel.setText (
         midiOutOpen ? "Connected to " + portName
-                    : "No MIDI output selected - choose a port in the toolbar",
+                    : "No MIDI output selected - choose one at the top of the window",
         juce::dontSendNotification);
     connectionLabel.setColour (juce::Label::textColourId,
                                midiOutOpen ? okColour : warnColour);

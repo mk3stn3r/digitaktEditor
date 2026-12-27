@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Digitakt Pattern Editor</title>
+<link rel="icon" href="data:,">
+<style>
+:root { --bg:#16181c; --panel:#1d2025; --line:#3a4048; --text:#d8dee6; --dim:#8a929c; --field:#263238;
+        --blue:#4a90d9; --amber:#e0a03a; --green:#7ec8a0; --orange:#ff7a1a; --led:#d2f03c; --bad:#e07a5f; }
+* { box-sizing:border-box }
+html,body { margin:0; height:100% }
+body { background:var(--bg); color:var(--text); font:13px/1.35 system-ui,"DejaVu Sans",sans-serif;
+       display:flex; flex-direction:column; min-height:100% }
+button,input,select { font:inherit; color:var(--text); background:var(--field); border:1px solid #55606a; border-radius:4px;
+       padding:3px 8px; min-height:26px }
+button { cursor:pointer } button:hover { border-color:#9fb0bd } button:disabled { opacity:.4; cursor:default }
+:focus-visible { outline:2px solid #fff; outline-offset:1px }
+input[type=number] { width:74px } input[type=checkbox] { min-height:0; width:15px; height:15px; margin:0 4px 0 0; vertical-align:middle }
+[hidden] { display:none !important }
+
+nav { display:flex; background:#101215; border-bottom:1px solid var(--line); flex-wrap:wrap }
+nav > div { position:relative }
+nav > div > button { background:none; border:0; border-radius:0; padding:5px 13px; font-size:14px }
+nav > div.open > button { background:var(--field) }
+.menu { position:absolute; left:0; top:100%; z-index:20; background:#263238; border:1px solid #9aa7b0; min-width:250px; padding:4px 0; display:none }
+.open > .menu { display:block }
+.menu button { display:flex; justify-content:space-between; gap:24px; width:100%; background:none; border:0; border-radius:0; text-align:left; padding:4px 12px }
+.menu button:hover:enabled,.menu button:focus-visible { background:#3d5561; outline:0 } .menu kbd { font:12px monospace; color:#b8c4cc }
+.menu hr { border:0; border-top:1px solid #4c5b64; margin:4px 0 }
+.menu .tick::before { content:"✓ " }
+nav .right { margin-left:auto; padding:6px 12px; color:var(--dim) }
+
+header { display:flex; gap:6px 14px; align-items:center; padding:7px 10px; flex-wrap:wrap }
+header label { color:var(--dim); font-size:12px; display:flex; align-items:center; gap:6px }
+header .own,header .own input { color:var(--orange) }
+#play { min-width:64px; font-weight:600 } #play.on { background:var(--orange); color:#16181c; border-color:var(--orange) }
+.led { display:flex; gap:2px } .led button { width:32px; height:32px; padding:1px; background:#0d1006; border-color:#3e4722 }
+.led svg { width:100%; height:100%; display:block } .led .on { fill:var(--led) } .led .off { fill:#20260d } .led.empty .on { fill:#7d8f27 }
+#bank { display:flex; gap:8px; align-items:center; margin-bottom:6px } #bankinfo { color:var(--dim); font-size:12px }
+.tabs { display:flex; padding:0 10px; border-bottom:1px solid var(--line) }
+.tabs button { border-radius:4px 4px 0 0; border-bottom:0; background:none; color:var(--dim) } .tabs .on { background:var(--field); color:var(--text) }
+
+main { flex:1; padding:8px 10px; min-width:0 }
+.scroll { overflow-x:auto }
+#grid { display:grid; grid-template-columns:62px repeat(32,minmax(24px,1fr)); gap:2px; min-width:900px; touch-action:pan-x pan-y; user-select:none }
+#grid .h { white-space:nowrap; font-size:10px; color:var(--dim); text-align:center } #grid .h.bar { color:var(--green); font-weight:600 }
+.track { background:none; border:0; padding:0 4px; min-height:0; display:flex; align-items:center; gap:5px; color:var(--dim); font-weight:600 }
+.track small { font-weight:400; font-size:10px } .track .len { color:var(--orange) } .track.on { color:#fff }
+.cell { height:26px; border:1px solid #2b3037; border-radius:3px; position:relative; background:#1a1d21; overflow:hidden; cursor:pointer }
+.cell.q { background:#20242a } .cell.b2 { margin-left:0; border-color:#353b43 } .m .cell { background:#22262c }
+.cell.out { opacity:.35 } .cell.sel { border-color:#fff; box-shadow:0 0 0 1px #fff } .cell.head { box-shadow:inset 0 0 0 2px #fff8 }
+.cell i { position:absolute; left:0; right:0; bottom:0; background:var(--blue) } .cell.note i { background:var(--amber) }
+.cell b { position:absolute; left:0; right:0; bottom:0; font:600 9px/10px sans-serif; text-align:center; background:var(--green); color:#10201a }
+.cell u { position:absolute; left:0; right:0; top:1px; text-align:center; font:700 11px/7px sans-serif; letter-spacing:1px; text-decoration:none; color:#fff }
+.cell.end { border-left:2px solid var(--orange) }
+.gap { grid-column:1/-1; height:3px }
+#pages { display:flex; justify-content:flex-end; gap:5px; padding:8px 0 }
+#pages button { min-height:22px; padding:0 8px; font-size:11px; font-weight:700; border-color:var(--orange); background:none; color:var(--dim); position:relative }
+#pages .in { background:#7a3f16; color:#fff } #pages .on { background:var(--orange); color:#16181c }
+#pages .now::after { content:""; position:absolute; left:7px; right:7px; bottom:1px; height:2px; background:currentColor }
+
+#inspect { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; background:var(--panel); border:1px solid var(--line); border-radius:5px; padding:6px 9px }
+#inspect > span { min-width:92px; font-weight:600 } .step { display:flex; align-items:center; gap:3px; color:var(--dim) }
+.step output { min-width:46px; text-align:center; color:var(--text) } .step output.def { color:var(--dim) } .step button { width:28px; padding:0 }
+footer { padding:5px 12px; border-top:1px solid var(--line); min-height:28px; color:var(--dim) } footer.bad { color:#fff; background:#7c3526 }
+
+table { border-collapse:collapse; width:100% } td,th { text-align:left; padding:3px 7px; border-bottom:1px solid #2b3037 } th { color:var(--dim); font-weight:500 }
+#samples tr.used td:first-child { color:var(--green); font-weight:700 } #samples tr.drop { background:#2f4a3c } #samples td:last-child { text-align:right; white-space:nowrap }
+#samples input { width:100%; }
+dialog { background:var(--panel); color:var(--text); border:1px solid #7d8a94; border-radius:7px; padding:14px 18px; max-width:min(680px,96vw); max-height:92vh; overflow:auto }
+dialog::backdrop { background:#000a } dialog h2 { margin:0 0 10px; font-size:16px } dialog p { margin:8px 0; max-width:56ch }
+dialog .row { display:flex; gap:10px; align-items:center; margin:7px 0; flex-wrap:wrap } dialog .row > span { min-width:150px; color:var(--dim) }
+dialog .buttons { display:flex; justify-content:flex-end; gap:8px; margin-top:14px }
+dialog kbd { font:12px monospace; background:var(--field); padding:0 5px; border-radius:3px } input[type=range] { padding:0; min-height:0; width:200px }
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<header>
+  <button id="play">Play</button>
+  <label>Name <input id="name" maxlength="16" size="14" spellcheck="false"></label>
+  <label><span id="tempoLabel">Tempo</span> <input id="tempo" type="number" min="30" max="300" step="0.5"></label>
+  <label id="lengthBox"><span id="lengthLabel">Length</span> <input id="length" type="number" min="1" max="128"></label>
+  <label title="Length of the selected track only"><input type="checkbox" id="lengthTrack"> track only</label>
+</header>
+<div class="tabs"><button id="tabGrid" class="on">Pattern</button><button id="tabPool">Sample pool</button></div>
+<main>
+  <section id="viewGrid">
+    <div id="bank"><div class="led" id="led"></div><button id="save">Save 01</button><span id="bankinfo"></span></div>
+    <div class="scroll"><div id="grid"></div></div>
+    <div id="pages"></div>
+    <div id="inspect"></div>
+  </section>
+  <section id="viewPool" hidden>
+    <p style="color:var(--dim);margin:4px 0 8px">Drop audio files on a slot, or use Load. Several files fill the slots from there. A green number is used by this pattern.</p>
+    <table id="samples"><thead><tr><th style="width:44px">Slot</th><th>Name</th><th style="width:80px">Length</th><th></th></tr></thead><tbody></tbody></table>
+  </section>
+</main>
+<footer id="status" role="status">Connecting...</footer>
+<input type="file" id="pick" hidden>
+<dialog id="dlg"></dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e };
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const two = n => String(n).padStart(2, "0");
+const noteName = n => ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"][n % 12] + (Math.floor(n / 12) - 1);
+
+let S = null, P = null;                 // state, pattern
+let map = [];                           // per track: step -> [step,on,note,vel,len,chance,sample]
+let track = 0, step = 0, page = 0;
+let heard = 0;                          // when the last state arrived
+
+//== talking to the program ====================================================
+let chain = Promise.resolve(), lost = false;
+function receive(s) {
+  heard = performance.now(); lost = false;
+  S = s;
+  if (s.pattern) {
+    P = s.pattern;
+    map = P.tracks.map(t => new Map(t.steps.map(x => [x[0], x])));
+    drawAll();
+  }
+  drawState();
+}
+async function ask(url, options) {
+  const r = await fetch(url + (url.includes("?") ? "&" : "?") + "rev=" + (S ? S.rev : 0), options);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+/** Commands go one after the other, so they arrive in the order made. */
+function send(what, more = {}) {
+  return chain = chain.then(() => ask("/do", { method: "POST", headers: { "X-Digitakt": "1" },
+      body: JSON.stringify({ do: what, ...more }) })).then(receive).catch(gone);
+}
+function gone(e) {
+  lost = true;
+  $("status").textContent = "No connection to digitakt-web. " + (e && e.message && !/fetch/i.test(e.message) ? e.message : "Is it still running?");
+  $("status").className = "bad";
+}
+async function poll() {
+  try { await chain; receive(await ask("/state")) } catch (e) { gone(e) }
+  setTimeout(poll, S && S.playing && !lost ? 120 : 400);
+}
+async function upload(path, files, slot) {
+  for (const f of files) {
+    if (path === "/sample" && slot > 127) break;
+    const q = "?name=" + encodeURIComponent(f.name) + (slot ? "&slot=" + slot++ : "");
+    try { receive(await ask(path + q, { method: "POST", headers: { "X-Digitakt": "1" }, body: f })) } catch (e) { gone(e); return }
+    if (S.error) return;
+  }
+}
+function pick(accept, multiple, then) {
+  const i = $("pick"); i.accept = accept; i.multiple = multiple; i.value = "";
+  i.onchange = () => then([...i.files]); i.click();
+}
+
+//== step values ===============================================================
+const at = (t, s) => map[t]?.get(s) || [s, 0, null, null, null, 100, null];
+const here = () => at(track, step);
+const edit = (what, value) => send(what, { track, step, value });
+function select(t, s) {
+  track = clamp(t, 0, 15); step = clamp(s, 0, 127); page = step >> 5;
+  drawAll();
+}
+function bump(what, by) {
+  const c = here(), T = P.tracks[track];
+  if (what === "note")     { edit("note", clamp((c[2] ?? T.note) + by, 0, 127)); if (!c[1]) edit("trig", true) }
+  if (what === "velocity") edit("velocity", clamp((c[3] ?? T.velocity) + by, 0, 127));
+  if (what === "length")   edit("length", clamp((c[4] ?? 14) + by, 1, 127));
+  if (what === "chance")   edit("chance", clamp(c[5] + by * 5, 0, 100));
+  if (what === "sample" && track < 8) {
+    const n = c[6] == null ? (by > 0 ? 1 : 127) : c[6] + by;
+    edit("sample", n < 1 || n > 127 ? null : n); if (!c[1]) edit("trig", true);
+  }
+}
+const setLength = v => { const n = clamp(Math.round(+v) || 1, 1, 128);
+  $("lengthTrack").checked ? send("trackLength", { track, value: n }) : send("patternLength", { value: n }) };
+
+//== drawing ===================================================================
+const heads = [], names = [], cells = [];
+function build() {
+  const g = $("grid");
+  g.append(el("div"));
+  for (let c = 0; c < 32; c++) { heads.push(el("div", { className: "h" })); g.append(heads[c]) }
+  for (let t = 0; t < 16; t++) {
+    if (t === 8) g.append(el("div", { className: "gap" }));
+    const n = el("button", { className: "track", onclick: () => { select(t, step); g.focus() } });
+    names.push(n); g.append(n); cells.push([]);
+    for (let c = 0; c < 32; c++) {
+      const d = el("div", { className: "cell" });
+      d.dataset.t = t; d.dataset.c = c;
+      cells[t].push(d); g.append(d);
+    }
+  }
+  g.tabIndex = 0; g.setAttribute("aria-label", "Step grid. Arrows move, space sets a trig.");
+
+  let paint = null, moved = false;
+  const cellAt = e => document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".cell");
+  g.addEventListener("pointerdown", e => {
+    const d = e.target.closest(".cell"); if (!d || e.button) return;
+    const t = +d.dataset.t, s = page * 32 + +d.dataset.c;
+    paint = { on: !at(t, s)[1], t, last: d, touch: e.pointerType !== "mouse" }; moved = false;
+    track = t; step = s;
+    if (!paint.touch) { send("trig", { track: t, step: s, value: paint.on }); drawAll() }
+  });
+  g.addEventListener("pointermove", e => {
+    if (!paint || paint.touch) return;             // a finger scrolls
+    const d = cellAt(e); if (!d || d === paint.last) return;
+    paint.last = d;
+    send("trig", { track: +d.dataset.t, step: page * 32 + +d.dataset.c, value: paint.on });
+  });
+  addEventListener("pointerup", () => {
+    if (paint?.touch) { send("trig", { track, step, value: paint.on }); drawAll() }
+    paint = null;
+  });
+  g.addEventListener("pointercancel", () => paint = null);
+  g.addEventListener("contextmenu", e => {
+    const d = e.target.closest(".cell"); if (!d) return;
+    e.preventDefault(); select(+d.dataset.t, page * 32 + +d.dataset.c); chanceDialog();
+  });
+
+  for (let i = 0; i < 4; i++) $("pages").append(el("button", { textContent: (i * 32 + 1) + "-" + (i * 32 + 32),
+      title: "Bars " + (i * 2 + 1) + " and " + (i * 2 + 2), onclick: () => select(track, i * 32 + step % 32) }));
+
+  for (let i = 0; i < 2; i++) {
+    const b = el("button", { title: "Upper half: up, lower half: down" });
+    b.onclick = e => { const r = b.getBoundingClientRect(), by = (i ? 1 : 10) * (e.clientY < r.top + r.height / 2 ? 1 : -1);
+      send("select", { value: (P.number - 1 + by + 99) % 99 + 1 }) };
+    $("led").append(b);
+  }
+  $("led").addEventListener("wheel", e => { e.preventDefault(); send("select", { value: (P.number - 1 + (e.deltaY < 0 ? 1 : -1) + 99) % 99 + 1 }) }, { passive: false });
+
+  const body = $("samples").tBodies[0];
+  for (let s = 1; s < 128; s++) {
+    const row = el("tr"); row.append(el("td", { textContent: s }), el("td"), el("td"), el("td"));
+    const button = (text, title, f) => el("button", { textContent: text, title, onclick: f });
+    row.cells[3].append(button("Play", "Hear the slot", () => send("audition", { value: s })), " ",
+      button("Load", "Load a file into this slot", () => pick("audio/*,.wav,.aif,.aiff,.flac,.ogg,.mp3", true, f => upload("/sample", f, s))), " ",
+      button("Use", "Make it the selected track's sample", () => track < 8 && send("trackSample", { track, value: s })), " ",
+      button("Clear", "Empty the slot", () => send("clearSlot", { value: s })));
+    row.ondragover = e => { e.preventDefault(); row.classList.add("drop") };
+    row.ondragleave = () => row.classList.remove("drop");
+    row.ondrop = e => { e.preventDefault(); row.classList.remove("drop"); upload("/sample", [...e.dataTransfer.files], s) };
+    body.append(row);
+  }
+}
+
+const segments = ["abcdef","bc","abged","abgcd","fgbc","afgcd","afgedc","abc","abcdefg","abcdfg"];
+function digit(n) {
+  const bar = { a:"6,2 26,2 22,6 10,6", d:"6,30 26,30 22,26 10,26", g:"8,16 11,14 21,14 24,16 21,18 11,18",
+    f:"5,4 9,8 9,13 5,15", b:"27,4 23,8 23,13 27,15", e:"5,17 9,19 9,24 5,28", c:"27,17 23,19 23,24 27,28" };
+  return `<svg viewBox="0 0 32 32">` + Object.entries(bar).map(([k, p]) =>
+    `<polygon class="${segments[n].includes(k) ? "on" : "off"}" points="${p}"/>`).join("") + `</svg>`;
+}
+
+function drawAll() {
+  if (!P) return;
+  for (let c = 0; c < 32; c++) {
+    const s = page * 32 + c;
+    heads[c].textContent = s % 16 ? s + 1 : "BAR " + (s / 16 + 1);
+    heads[c].className = "h" + (s % 16 ? "" : " bar");
+  }
+  for (let t = 0; t < 16; t++) {
+    const T = P.tracks[t], length = T.length || P.length;
+    names[t].className = "track" + (t === track ? " on" : "");
+    names[t].replaceChildren(T.name, ...(t < 8 ? [el("small", { textContent: T.sample || "-" })] : []),
+      ...(T.length ? [el("small", { className: "len", textContent: T.length })] : []));
+    for (let c = 0; c < 32; c++) {
+      const s = page * 32 + c, x = at(t, s), d = cells[t][c];
+      d.className = "cell" + (c % 8 < 4 ? " q" : "") + (c > 15 ? " b2" : "") + (x[2] != null ? " note" : "")
+        + (s >= P.length || s >= length ? " out" : "") + (t === track && s === step ? " sel" : "")
+        + (T.length && s === T.length ? " end" : "");
+      const kids = [];
+      if (x[1]) {
+        const i = el("i"); i.style.height = Math.max(12, (x[3] ?? T.velocity) / 1.27) + "%"; kids.push(i);
+        if (x[6] != null) kids.push(el("b", { textContent: x[6] }));
+        if (x[5] < 100) kids.push(el("u", { textContent: "•".repeat(Math.max(1, Math.round(x[5] / 25))) }));
+      }
+      d.replaceChildren(...kids);
+    }
+  }
+  [...$("pages").children].forEach((b, i) => b.className = i === page ? "on" : i * 32 < P.length ? "in" : "");
+
+  $("led").className = "led" + (P.stored ? "" : " empty");
+  [...two(P.number)].forEach((n, i) => $("led").children[i].innerHTML = digit(+n));
+  $("save").textContent = "Save " + two(P.number) + (P.unsaved ? " *" : "");
+  $("bankinfo").textContent = P.replaces ? "A different pattern is saved as " + two(P.number)
+    : P.unsaved ? (P.stored ? "Changed since it was saved" : "Not saved yet") : P.stored ? "Saved" : "Empty";
+  document.title = (P.name || "Pattern " + two(P.number)) + (P.unsaved ? " *" : "") + " - Digitakt Pattern Editor";
+  if (document.activeElement !== $("name")) $("name").value = P.name;
+  drawLength();
+  drawInspector();
+  if (!$("viewPool").hidden) drawPool();
+}
+function drawLength() {
+  const own = $("lengthTrack").checked, T = P.tracks[track];
+  $("lengthBox").className = own ? "own" : "";
+  $("lengthLabel").textContent = own ? T.name + " len" : "Length";
+  if (document.activeElement !== $("length")) $("length").value = own ? T.length || P.length : P.length;
+}
+function drawInspector() {
+  const c = here(), T = P.tracks[track], box = $("inspect");
+  const kids = [el("span", { textContent: `${T.name}  step ${step + 1}` }),
+    el("button", { textContent: c[1] ? "Trig on" : "Trig off", onclick: () => edit("trig", !c[1]) })];
+  const item = (label, what, text, own) => kids.push(el("div", { className: "step" }, label,
+    el("button", { textContent: "−", ariaLabel: label + " down", onclick: () => bump(what, -1) }),
+    el("output", { textContent: text, className: own ? "" : "def" }),
+    el("button", { textContent: "+", ariaLabel: label + " up", onclick: () => bump(what, 1) })));
+  const n = c[2] ?? T.note;
+  item("Note", "note", n + " " + noteName(n), c[2] != null);
+  item("Velocity", "velocity", c[3] ?? T.velocity, c[3] != null);
+  item("Length", "length", c[4] ?? "-", c[4] != null);
+  item("Chance", "chance", c[5] + "%", c[5] < 100);
+  if (track < 8) item("Sample", "sample", c[6] ?? T.sample, c[6] != null);
+  kids.push(el("button", { textContent: "Clear step", onclick: () => edit("clearStep") }));
+  box.replaceChildren(...kids);
+}
+function drawPool() {
+  const held = new Map(P.samples.map(s => [s[0], s])), used = new Set();
+  P.tracks.slice(0, 8).forEach(t => { used.add(t.sample); t.steps.forEach(s => s[6] != null && used.add(s[6])) });
+  [...$("samples").tBodies[0].rows].forEach((r, i) => {
+    const s = held.get(i + 1);
+    r.className = used.has(i + 1) ? "used" : "";
+    r.cells[1].textContent = s ? s[1] : "-";
+    r.cells[2].textContent = s ? s[2].toFixed(2) + " s" : "";
+  });
+}
+function drawState() {
+  $("play").textContent = S.playing ? "Stop" : "Play";
+  $("play").className = S.playing ? "on" : "";
+  $("tempoLabel").textContent = S.link.on ? "Link " + S.link.peers : "Tempo";
+  $("tempoLabel").style.color = S.link.on ? "var(--orange)" : "";
+  if (document.activeElement !== $("tempo")) $("tempo").value = Math.round(S.tempo * 10) / 10;
+  $("status").textContent = S.status;
+  $("status").className = S.error ? "bad" : "";
+}
+
+// Between two answers the playhead runs on by the clock.
+let shownHead = "";
+function animate() {
+  requestAnimationFrame(animate);
+  if (!P || !S) return;
+  let now = -1, since = 0;
+  if (S.playing && S.step >= 0 && !lost) {
+    const more = Math.floor((performance.now() - heard) / (15000 / S.tempo));
+    since = S.since + more; now = (S.step + more) % P.length;
+  }
+  const key = now + "/" + since + "/" + page + "/" + S.rev;
+  if (key === shownHead) return;
+  shownHead = key;
+  document.querySelectorAll(".head").forEach(d => d.classList.remove("head"));
+  [...$("pages").children].forEach((b, i) => b.classList.toggle("now", now >= 0 && now >> 5 === i));
+  if (now < 0) return;
+  for (let t = 0; t < 16; t++) {
+    const s = P.tracks[t].length ? since % P.tracks[t].length : now;
+    if (s >> 5 === page) cells[t][s % 32].classList.add("head");
+  }
+}
+
+//== dialogs ===================================================================
+function dialog(title, content, buttons = [["Close"]]) {
+  const d = $("dlg");
+  d.replaceChildren(el("h2", { textContent: title }), ...content, el("div", { className: "buttons" },
+    ...buttons.map(([text, f]) => el("button", { textContent: text, onclick: () => { d.close(); f && f() } }))));
+  if (!d.open) d.showModal();
+}
+const para = text => el("p", { textContent: text });
+const row = (label, ...kids) => el("div", { className: "row" }, el("span", { textContent: label }), ...kids);
+const confirm2 = (title, text, yes, f) => dialog(title, [para(text)], [["Cancel"], [yes, f]]);
+const unlessUnsaved = f => P.unsaved ? confirm2("Discard changes?", "This pattern has unsaved changes. Replacing it loses them.", "Discard", f) : f();
+const save = () => P.replaces ? confirm2("Replace pattern " + two(P.number) + "?", "A different pattern is saved under this number.", "Replace", () => send("save")) : send("save");
+const download = path => { const a = el("a", { href: path, download: "" }); document.body.append(a); a.click(); a.remove() };
+const number = (value, min, max, st, f) => el("input", { type: "number", value, min, max, step: st, onchange: e => f(clamp(+e.target.value, min, max)) });
+const choice = (options, index, f) => { const s = el("select", { onchange: () => f(s.selectedIndex) }); options.forEach(o => s.append(el("option", { textContent: o }))); s.selectedIndex = index; return s };
+const check = (label, on, f) => el("label", {}, el("input", { type: "checkbox", checked: on, onchange: e => f(e.target.checked) }), " " + label);
+
+function chanceDialog() {
+  dialog("Chance of " + P.tracks[track].name + " step " + (step + 1), [el("div", { className: "row" },
+    ...[100, 75, 50, 25, 10].map(v => el("button", { textContent: v + " %", onclick: () => { $("dlg").close(); edit("chance", v) } })))]);
+}
+function grooveDialog() {
+  const table = el("table"); table.append(el("tr", {}, ...["", "Own swing", "Shift, ms", "Cut group", "Length"].map(h => el("th", { textContent: h }))));
+  P.tracks.forEach((T, t) => {
+    const swing = number(T.swing ?? P.swing, 50, 75, 0.5, v => send("trackSwing", { track: t, value: v }));
+    swing.disabled = T.swing == null;
+    const own = el("input", { type: "checkbox", checked: T.swing != null, ariaLabel: T.name + " has its own swing",
+      onchange: e => { swing.disabled = !e.target.checked; send("trackSwing", { track: t, value: e.target.checked ? +swing.value : null }) } });
+    table.append(el("tr", {}, el("td", { textContent: T.name }), el("td", {}, own, " ", swing),
+      el("td", {}, number(T.shift, 0, 60, 0.5, v => send("trackShift", { track: t, value: v }))),
+      el("td", {}, choice(["Off", "Own", "Group 1", "Group 2", "Group 3", "Group 4"], T.cut, v => send("trackCut", { track: t, value: v }))),
+      el("td", {}, number(T.length || P.length, 1, 128, 1, v => send("trackLength", { track: t, value: v })))));
+  });
+  dialog("Groove", [row("Pattern swing, %", number(P.swing, 50, 75, 0.5, v => send("swing", { value: v }))),
+    para("50 % is straight. Groove and track lengths are heard here but are not part of what is sent to the Digitakt."), table]);
+}
+function settingsDialog() {
+  const gain = el("input", { type: "range", min: 0, max: 1, step: 0.01, value: S.gain, onchange: e => send("gain", { value: +e.target.value }) });
+  dialog("Settings", [para("The sound comes out of the computer that runs digitakt-web, not out of this browser."),
+    row("Audio device", S.audio), row("Volume", gain),
+    row("MIDI output", choice(["(none)", ...S.outputs], S.output + 1, i => send("output", { value: i - 1 }))),
+    row("MIDI input", choice(["(none)", ...S.inputs], S.input + 1, i => send("input", { value: i - 1 }))),
+    row("", check("Drive the Digitakt live", S.drive, v => send("drive", { value: v }))),
+    row("", check("M1-M8 to the MIDI output, channels 9-16", S.midiOut, v => send("midiOut", { value: v }))),
+    para("The device, sample rate and WAV format are those of the settings page in the window or terminal version.")]);
+}
+function deviceDialog() {
+  if (S.downloading) return send("download");
+  const n = el("input", { type: "number", min: 1, max: 128, value: 1 });
+  dialog("Download from the Digitakt", [para("There is nothing to press on the Digitakt. A whole project takes a minute or more."), row("Pattern", n)],
+    [["Cancel"], ["Whole project", () => unlessUnsaved(() => send("download", { value: 0 }))],
+     ["Pattern", () => { const v = clamp(+n.value, 1, 128); unlessUnsaved(() => send("download", { value: v })) }]]);
+}
+function sendDialog() {
+  dialog(P.isLong ? "Send steps 1-64" : "Send to the Digitakt", [para("On the Digitakt: SETTINGS > SYSEX DUMP > SYSEX RECEIVE > PATTERN, choose the slot, and wait for WAITING DATA."),
+    para("The pattern in that slot is overwritten.")], [["Cancel"], ["Send", async () => { await send("send", { value: false });
+      if (P.isLong && !S.error) dialog("Now steps 65-128", [para("When the first part has been written: SYSEX RECEIVE > PATTERN again, with the NEXT slot. That one is overwritten too.")],
+        [["Skip"], ["Send", () => send("send", { value: true })]]) }]]);
+}
+function wavDialog() {
+  const loop = el("input", { type: "checkbox" }), n = el("input", { type: "number", min: 1, max: 64, value: 1 });
+  dialog("Export WAV", [row("Repetitions", n), row("", el("label", {}, loop, " make a seamless loop"))],
+    [["Cancel"], ["Export", () => download("/export/wav?repeat=" + n.value + "&loop=" + (loop.checked ? 1 : 0))]]);
+}
+function helpDialog() {
+  const table = el("table");
+  [["Arrows, Space", "Move, trig on / off"], ["PgUp PgDn, Alt+1-4", "Page"], ["n N, v V, l L", "Note, velocity, length down / up"],
+   ["p P", "Chance down / up"], ["s S, d", "Step's sample; back to the track's"], ["t T", "Track's sample down / up"],
+   ["< >", "Track's own length"], ["c, C", "Clear step, clear track"], ["F5", "Play / stop"], ["Ctrl+S", "Save the pattern"],
+   ["Ctrl+Z, Ctrl+Y", "Undo, redo"], ["Ctrl+G", "Groove"], ["Ctrl+L, Ctrl+K", "Loop, Ableton Link"]]
+    .forEach(([k, t]) => table.append(el("tr", {}, el("td", {}, el("kbd", { textContent: k })), el("td", { textContent: t }))));
+  dialog("Keyboard shortcuts", [para("Small letters go down, capitals up. Right-click a step for its chance."), table]);
+}
+
+//== menus =====================================================================
+const pool = on => { $("viewPool").hidden = !on; $("viewGrid").hidden = on; $("tabPool").className = on ? "on" : ""; $("tabGrid").className = on ? "" : "on"; on && drawPool() };
+const openFile = () => unlessUnsaved(() => pick(".json,.syx", false, f => upload("/open", f)));
+const link = () => send("link", { value: !S.link.on });
+const menus = {
+  File: () => [["New", "", () => unlessUnsaved(() => send("new"))], ["Open...", "", openFile], 0,
+    ["Save as Pattern " + two(P.number), "Ctrl+S", save], ["Download .json", "", () => download("/export/json")], ["Download .syx", "", () => download("/export/syx")], 0,
+    ["Import MIDI...", "", () => pick(".mid,.midi", false, f => upload("/open", f))], ["Export MIDI", "", () => download("/export/mid")], ["Export WAV...", "", wavDialog], 0,
+    ["Settings...", "", settingsDialog]],
+  Edit: () => [["Undo", "Ctrl+Z", () => send("undo"), S.canUndo], ["Redo", "Ctrl+Y", () => send("redo"), S.canRedo], 0, ["Groove...", "Ctrl+G", grooveDialog], 0,
+    ["Clear Step", "c", () => edit("clearStep")], ["Clear Track", "C", () => edit("clearTrack")]],
+  View: () => [["Pattern", "", () => pool(false)], ["Sample pool", "", () => pool(true)], 0,
+    ...[0, 1, 2, 3].map(i => ["Steps " + (i * 32 + 1) + "-" + (i * 32 + 32), "Alt+" + (i + 1), () => { pool(false); select(track, i * 32 + step % 32) }])],
+  Tools: () => [[S.playing ? "Stop" : "Play", "F5", () => send("play")], ["Loop", "Ctrl+L", () => send("loop", { value: !S.loop }), true, S.loop], 0,
+    ...(S.link.available ? [["Ableton Link", "Ctrl+K", link, true, S.link.on],
+      ["Link: Share Play and Stop", "", () => send("linkTransport", { value: !S.link.transport }), true, S.link.transport], 0] : []),
+    [S.downloading ? "Stop Download" : "Download from Digitakt...", "", deviceDialog, S.downloading || (S.output >= 0 && S.input >= 0)],
+    ["Send to Digitakt...", "", sendDialog, S.output >= 0]],
+  Window: () => [["Full Screen", "F11", () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()]],
+  Help: () => [["Keyboard Shortcuts", "F1", helpDialog], ["About", "", () => dialog("Digitakt Pattern Editor", [para("Version " + S.version + ", web interface."),
+    para("A pattern editor and sample sequencer for the Elektron Digitakt, grown out of a port of elk-herd. Not made or endorsed by Elektron.")])]]
+};
+function buildMenus() {
+  const nav = $("nav"), close = () => nav.querySelectorAll(".open").forEach(o => o.classList.remove("open"));
+  for (const name in menus) {
+    const box = el("div"), list = el("div", { className: "menu" }), b = el("button", { textContent: name });
+    const open = () => {
+      if (!S || !P) return;
+      close(); box.classList.add("open");
+      list.replaceChildren(...menus[name]().map(m => m ? el("button", { className: m[4] ? "tick" : "", disabled: m[3] === false,
+        onclick: () => { close(); m[2]() } }, el("span", { textContent: m[0], className: m[4] ? "tick" : "" }), el("kbd", { textContent: m[1] })) : el("hr")));
+      list.querySelectorAll("button.tick").forEach(x => x.classList.remove("tick"));
+    };
+    b.onclick = e => { e.stopPropagation(); box.classList.contains("open") ? close() : open() };
+    b.onmouseenter = () => nav.querySelector(".open") && open();
+    box.append(b, list); nav.append(box);
+  }
+  document.addEventListener("click", close);
+  document.addEventListener("keydown", e => e.key === "Escape" && close());
+}
+
+//== keys ======================================================================
+addEventListener("keydown", e => {
+  if (!P || $("dlg").open) return;
+  const ctrl = e.ctrlKey || e.metaKey, k = e.key, run = f => { e.preventDefault(); f() };
+  if (k === "F5" && !ctrl) return run(() => send("play"));
+  if (k === "F1") return run(helpDialog);
+  if (ctrl) {
+    const f = { s: save, z: () => send(e.shiftKey ? "redo" : "undo"), y: () => send("redo"), g: grooveDialog, o: openFile,
+      l: () => send("loop", { value: !S.loop }), k: link }[k.toLowerCase()];
+    if (f && !(k.toLowerCase() === "z" && /INPUT/.test(document.activeElement.tagName))) run(f);
+    return;
+  }
+  if (e.altKey) { if (k >= "1" && k <= "4") run(() => select(track, (k - 1) * 32 + step % 32)); return }
+  if (/INPUT|SELECT/.test(document.activeElement.tagName) || !$("viewPool").hidden) return;
+  if (k === " " && document.activeElement.tagName === "BUTTON" && !document.activeElement.classList.contains("track")) return;
+  const T = P.tracks[track];
+  const f = {
+    ArrowLeft: () => select(track, step - 1), ArrowRight: () => select(track, step + 1),
+    ArrowUp: () => select(track - 1, step), ArrowDown: () => select(track + 1, step),
+    PageUp: () => step > 31 && select(track, step - 32), PageDown: () => step < 96 && select(track, step + 32),
+    " ": () => edit("trig", !here()[1]),
+    n: () => bump("note", -1), N: () => bump("note", 1), v: () => bump("velocity", -1), V: () => bump("velocity", 1),
+    l: () => bump("length", -1), L: () => bump("length", 1), p: () => bump("chance", -1), P: () => bump("chance", 1),
+    s: () => bump("sample", -1), S: () => bump("sample", 1), d: () => edit("sample", null),
+    t: () => track < 8 && send("trackSample", { track, value: Math.max(0, T.sample - 1) }),
+    T: () => track < 8 && send("trackSample", { track, value: Math.min(127, T.sample + 1) }),
+    c: () => edit("clearStep"), C: () => edit("clearTrack"),
+    "<": () => send("trackLength", { track, value: Math.max(1, (T.length || P.length) - 1) }),
+    ">": () => send("trackLength", { track, value: Math.min(128, (T.length || P.length) + 1) })
+  }[k];
+  if (f) run(f);
+});
+
+$("play").onclick = () => send("play");
+$("save").onclick = save;
+$("name").onchange = e => send("name", { value: e.target.value });
+$("tempo").onchange = e => send("tempo", { value: clamp(+e.target.value || 120, 30, 300) });
+$("length").onchange = e => setLength(e.target.value);
+$("lengthTrack").onchange = drawLength;
+// Holding Shift does the same as ticking "track only", as in the window.
+let shifted = false;
+const shift = on => { if (P && on !== shifted && document.activeElement !== $("length")) { shifted = on; $("lengthTrack").checked = on; drawLength() } };
+addEventListener("keydown", e => e.key === "Shift" && !$("lengthTrack").checked && shift(true));
+addEventListener("keyup", e => e.key === "Shift" && shift(false));
+addEventListener("blur", () => shift(false));
+$("length").addEventListener("blur", () => shift(false));
+$("tabGrid").onclick = () => pool(false);
+$("tabPool").onclick = () => pool(true);
+for (const i of ["name", "tempo", "length"]) $(i).addEventListener("keydown", e => e.key === "Enter" && e.target.blur());
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => e.preventDefault());
+build(); buildMenus(); poll(); animate();
+</script>
+</body>
+</html>

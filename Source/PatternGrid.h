@@ -1,6 +1,9 @@
 /*
     PatternGrid.h - the step grid: sixteen tracks down, steps across,
     laid out the way the machine itself is.
+
+    Two bars are on screen at a time. The four orange buttons under M8 choose which two, the way the instrument's PAGE key does, so
+    128 steps fit without scrolling and without the cells getting tiny.
 */
 
 #pragma once
@@ -8,6 +11,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "DigitaktCore.h"
+#include "Groove.h"
 
 class PatternGrid : public juce::Component
 {
@@ -16,26 +20,43 @@ public:
     {
         virtual ~Listener() = default;
         virtual void selectionChanged (int track, int step) = 0;
+        /** Called before a mutation, so the pre-state can be captured for
+            undo. Coalescing turns a drag into a single step. */
+        virtual void aboutToEdit() {}
         virtual void patternEdited() = 0;
     };
 
-    PatternGrid() { setWantsKeyboardFocus (true); }
+    static constexpr int stepsPerPage = 32;     // two bars
+    static constexpr int numPages     = 4;      // 128 steps
+
+    PatternGrid();
 
     void setEditor (dtk::PatternEditor* e)
     {
         editor = e;
         selectedTrack = selectedStep = 0;
+        page = 0;
+        refreshPages();
         repaint();
     }
 
     void setListener (Listener* l) { listener = l; }
 
+    /** Per-step probability is editor-only state, so the grid reads it from
+        the groove rather than from the pattern. */
+    void setGroove (dtk::Groove* g) { groove = g; repaint(); }
+
     /** Highlights the step currently sounding, or -1 when stopped. */
-    void setPlayhead (int step)
+    void setPlayhead (int step, int64_t stepsSinceStart = -1)
     {
-        if (step == playhead) return;
+        if (step == playhead && stepsSinceStart == sinceStart) return;
+        // Only the columns it leaves and enters, not the whole grid: this
+        // runs on every step for as long as the pattern plays.
+        repaintPlayhead();
         playhead = step;
-        repaint();
+        sinceStart = stepsSinceStart;
+        refreshPages();
+        repaintPlayhead();
     }
 
     int getSelectedTrack() const noexcept { return selectedTrack; }
@@ -46,12 +67,25 @@ public:
         if (editor == nullptr) return;
         selectedTrack = juce::jlimit (0, editor->numTracks() - 1, track);
         selectedStep  = juce::jlimit (0, editor->stepCount() - 1, step);
+        // Walking off the edge of a page turns it, so the selected step is
+        // always one you can see.
+        page = selectedStep / stepsPerPage;
+        refreshPages();
         if (listener != nullptr) listener->selectionChanged (selectedTrack, selectedStep);
         repaint();
     }
 
+    int  getPage() const noexcept { return page; }
+
+    /** Shows a page and moves the selection to the same place on it: a
+        selection left behind would let the keyboard edit steps nobody sees. */
+    void setPage (int newPage);
+
+    /** Re-reads the pattern length. Call after changing it elsewhere. */
+    void refreshPages();
+
     void paint (juce::Graphics&) override;
-    void resized() override {}
+    void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     bool keyPressed (const juce::KeyPress&) override;
@@ -60,25 +94,64 @@ public:
     int idealHeight() const
     {
         const int tracks = editor != nullptr ? editor->numTracks() : 16;
-        return headerHeight + tracks * rowHeight + 8;
+        return headerHeight + tracks * rowHeight + pageBarHeight + 8;
     }
+
+    static constexpr int minimumWidth = 56 + stepsPerPage * 22 + 8;
 
 private:
     struct Cell { int track = -1, step = -1; };
     Cell cellAt (juce::Point<int>) const;
     juce::Rectangle<int> cellBounds (int track, int step) const;
-    int stepsPerRow() const;
+    int trackLength (int track) const;
+    void repaintPlayhead();
+    int64_t sinceStart = -1;
+
+    int cellWidth() const;
+    int rowY (int track) const;
+    int firstStep() const { return page * stepsPerPage; }
+    void extendToPage();
+
+    /** Lengthens the pattern to the end of the page: an arrow pushing a bar
+        outwards. What it will do is spelled out in its tooltip. */
+    class ExtendButton : public juce::Button
+    {
+    public:
+        ExtendButton() : juce::Button ("Extend pattern") {}
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+    };
+
+    /** One of the four page buttons. */
+    class PageButton : public juce::Button
+    {
+    public:
+        PageButton() : juce::Button ({}) {}
+        enum class State { inPattern, partly, pastEnd };
+        void set (int pageIndex, State, bool shown, bool playing);
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+    private:
+        int index { 0 };
+        State state { State::inPattern };
+        bool shown { false }, playing { false };
+    };
 
     static constexpr int labelWidth   = 56;
     static constexpr int headerHeight = 22;
-    static constexpr int rowHeight    = 26;
-    static constexpr int cellWidth    = 30;
+    static constexpr int rowHeight    = 30;
+    static constexpr int pageBarHeight = 38;
+    static constexpr int pageButtonWidth = 58;    // just fits "97-128"
+
+    PageButton pageButtons[numPages];
+    ExtendButton extendButton;
+    int page = 0;
 
     dtk::PatternEditor* editor = nullptr;
     Listener* listener = nullptr;
     int selectedTrack = 0, selectedStep = 0;
     int playhead = -1;
+    dtk::Groove* groove = nullptr;
     bool dragValue = true;
+    bool painting = false;      // a drag that began on a step
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PatternGrid)
 };

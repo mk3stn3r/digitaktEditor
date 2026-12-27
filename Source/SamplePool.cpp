@@ -1,8 +1,52 @@
 #include "SamplePool.h"
 
+#include <algorithm>
+
 #include "SampleImport.h"
 
 const SamplePool::Slot SamplePool::emptySlot {};
+
+namespace
+{
+    /** Playback straight from the original samples. Most slots have no
+        processing, and a second copy would double the memory of the pool. */
+    struct RawBuffer
+    {
+        explicit RawBuffer (std::shared_ptr<const std::vector<float>> r) : raw (std::move (r))
+        {
+            // Only ever handed out as const.
+            float* channel[] { const_cast<float*> (raw->data()) };
+            buffer.setDataToReferTo (channel, 1, (int) raw->size());
+        }
+        std::shared_ptr<const std::vector<float>> raw;
+        juce::AudioBuffer<float> buffer;
+    };
+
+    SamplePool::Audio playing (std::shared_ptr<const std::vector<float>> raw)
+    {
+        auto held = std::make_shared<RawBuffer> (std::move (raw));
+        return { held, &held->buffer };
+    }
+}
+
+void SamplePool::freeRetired()
+{
+    retired.erase (std::remove_if (retired.begin(), retired.end(),
+                                   [] (const Audio& a) { return a.use_count() == 1; }),
+                   retired.end());
+}
+
+void SamplePool::replace (int slotNumber, Slot next)
+{
+    freeRetired();
+    if (auto old = slots[(size_t) slotNumber].audio) retired.push_back (std::move (old));
+    {
+        const juce::SpinLock::ScopedLockType sl (lock);
+        std::swap (slots[(size_t) slotNumber], next);
+    }
+    next = {};
+    freeRetired();
+}
 
 bool SamplePool::loadFromFile (int slotNumber, const juce::File& file,
                                juce::String& errorOut)
@@ -28,29 +72,69 @@ void SamplePool::setSlot (int slotNumber, std::vector<float> samples,
 
     // Build the buffer outside the lock; the audio thread must never wait on
     // a file read or an allocation.
-    auto buffer = std::make_shared<juce::AudioBuffer<float>> (1, (int) samples.size());
-    buffer->copyFrom (0, 0, samples.data(), (int) samples.size());
+    auto raw = std::make_shared<std::vector<float>> (std::move (samples));
 
     Slot s;
-    s.audio  = std::move (buffer);
+    s.audio  = playing (raw);
+    s.raw    = std::move (raw);
     s.name   = name;
     s.source = source;
 
-    const juce::SpinLock::ScopedLockType sl (lock);
-    slots[(size_t) slotNumber] = std::move (s);
+    replace (slotNumber, std::move (s));
 }
 
 void SamplePool::clearSlot (int slotNumber)
 {
     if (! isUsableSlot (slotNumber)) return;
-    const juce::SpinLock::ScopedLockType sl (lock);
-    slots[(size_t) slotNumber] = Slot {};
+    replace (slotNumber, {});
 }
 
 void SamplePool::clearAll()
 {
+    for (int i = 0; i < numSlots; ++i)
+        if (! slots[(size_t) i].empty()) replace (i, {});
+}
+
+void SamplePool::setProcessing (int slotNumber, const dtk::SlotProcessing& p)
+{
+    if (! isUsableSlot (slotNumber)) return;
+
+    std::shared_ptr<const std::vector<float>> raw;
+    {
+        const juce::SpinLock::ScopedLockType sl (lock);
+        raw = slots[(size_t) slotNumber].raw;
+    }
+    if (raw == nullptr) return;
+
+    // Processing runs outside the lock: it can allocate and take real time,
+    // and the audio thread must not wait on either.
+    Slot next = slots[(size_t) slotNumber];
+    next.processing = p;
+
+    if (p.isDefault())
+        next.audio = playing (raw);
+    else
+    {
+        auto processed = dtk::processSlot (*raw, p, rate);
+        if (processed.empty()) return;
+        next.audio = playing (std::make_shared<const std::vector<float>> (std::move (processed)));
+    }
+    replace (slotNumber, std::move (next));
+}
+
+dtk::SlotProcessing SamplePool::processing (int slotNumber) const
+{
+    if (! isUsableSlot (slotNumber)) return {};
     const juce::SpinLock::ScopedLockType sl (lock);
-    for (auto& s : slots) s = Slot {};
+    return slots[(size_t) slotNumber].processing;
+}
+
+const std::vector<float>* SamplePool::rawSamples (int slotNumber) const
+{
+    if (! isUsableSlot (slotNumber)) return nullptr;
+    const juce::SpinLock::ScopedLockType sl (lock);
+    const auto& raw = slots[(size_t) slotNumber].raw;
+    return raw != nullptr ? raw.get() : nullptr;
 }
 
 const SamplePool::Slot& SamplePool::slot (int slotNumber) const

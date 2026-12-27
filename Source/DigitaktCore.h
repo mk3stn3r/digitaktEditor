@@ -370,6 +370,38 @@ struct PatternKit
     /** Is this an audio track rather than a MIDI track? */
     bool isAudioTrack (int t) const;
 
+    //== steps 65-128 =========================================================
+    /*  A Digitakt I pattern holds 64 steps per track and there is nowhere in
+        its dump to put more. The editor offers 128 by attaching a second
+        pattern that carries steps 65-128. toBytes() never looks at it, so the
+        dump stays exactly what the instrument expects; the second half is
+        saved in its own sidecar and sent to its own slot.
+
+        Everything that reads steps should use the accessors below, which take
+        a step from 0 to 127 and find the right half. */
+    std::vector<PatternKit> second;   // empty, or exactly one
+    int extraSteps { 0 };             // how many of steps 65-128 are played
+
+    int  totalSteps() const;          // steps that can be edited: 128
+    int  totalLength() const;         // steps that are played: 1-128
+    void setTotalLength (int steps);
+    bool isLong() const { return ! second.empty() && extraSteps > 0; }
+
+    bool trigAt (int track, int step) const;
+    std::optional<int> lockAt (int track, const std::string& name, int step) const;
+    std::optional<int> sampleLockAt (int track, int step) const;
+    bool anyTrigsOn (int track) const;
+
+    /** The pattern holding `step`, with `step` rewritten to its own numbering.
+        The const form returns nullptr when nothing was ever put there; the
+        other creates the second half on demand. */
+    const PatternKit* halfFor (int& step) const;
+    PatternKit&       halfForWriting (int& step);
+
+    /** Steps 65-128 as a pattern the instrument can load by itself: this
+        pattern's sounds, name, tempo and track defaults. */
+    PatternKit secondHalfForDevice() const;
+
     static PatternKit parse (Reader&, Device);
     static PatternKit fromBytes (const Bytes&, Device = Device::digitakt);
     void  build (Writer&) const;
@@ -432,6 +464,15 @@ struct ElkDump
 
 std::vector<ElkDump> parseSysExFile (const Bytes& data);
 Bytes buildSysExFile (const std::vector<ElkDump>& dumps);
+
+/** Steps 65-128 of every pattern in a file, as text to keep beside the .syx.
+    Empty when no pattern has any. */
+std::string writeSecondHalves (const std::vector<ElkDump>&);
+
+/** Attaches them again. Returns how many were restored; `error` is set when
+    an entry was damaged or no longer matches the file. */
+int readSecondHalves (const std::string& text, std::vector<ElkDump>&, std::string& error);
+
 ElkDump makePatternKitDump (const PatternKit&, int index,
                             Device = Device::digitakt);
 
@@ -493,14 +534,16 @@ public:
     const PatternKit& patternKit() const noexcept { return kit; }
 
     int numTracks() const { return (int) kit.pattern.tracks.size(); }
-    int stepCount() const { return numSteps (kit.pattern.version.device); }
+    /** 128 on either model. On a Digitakt I the instrument itself stops at
+        64; see PatternKit::second for where the rest lives. */
+    int stepCount() const { return kit.totalSteps(); }
 
     std::string name() const              { return kit.name(); }
     void setName (const std::string& s)   { kit.setName (s); }
     double tempo() const                  { return kit.pattern.tempo(); }
     void setTempo (double b)              { kit.pattern.setTempo (b); }
-    int  length() const                   { return kit.pattern.length(); }
-    void setLength (int s)                { kit.pattern.setLength (s); }
+    int  length() const                   { return kit.totalLength(); }
+    void setLength (int s)                { kit.setTotalLength (s); }
 
     Step get (int track, int step) const;
 

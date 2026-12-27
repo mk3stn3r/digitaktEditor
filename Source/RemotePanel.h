@@ -40,8 +40,15 @@ public:
     RemotePanel();
 
     void setListener (Listener* l) { listener = l; }
+    void setLocalAudio (bool on)
+        { localAudioToggle.setToggleState (on, juce::dontSendNotification); }
     void setConnected (bool midiOutOpen, const juce::String& portName);
     bool autoSendEnabled() const { return autoSendToggle.getToggleState(); }
+    /** Whether the instrument should follow the editor's pattern changes. */
+    bool followEnabled() const { return followToggle.getToggleState(); }
+    /** The channel track 1 speaks on; the rest follow from it. */
+    int firstTrackChannel() const
+        { return (int) channelSlider.getValue(); }
 
     void paint (juce::Graphics&) override;
     void resized() override;

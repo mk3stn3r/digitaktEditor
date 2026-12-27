@@ -8,6 +8,7 @@
 #include "SequencerEngine.h"
 #include "SamplePool.h"
 #include "PluginRack.h"
+#include "Groove.h"
 #include "DigitaktCore.h"
 
 #include <cmath>
@@ -62,6 +63,36 @@ static void loadFlat (SamplePool& pool, int slot, float value, int frames)
     pool.setSlot (slot, std::vector<float> ((size_t) frames, value),
                   "flat" + juce::String (slot));
 }
+
+
+/** Collects everything the engine offers a recorder, so the stems can be
+    checked against the master they are supposed to add up to. */
+struct CollectingTap : SequencerEngine::AudioTap
+{
+    std::vector<std::vector<float>> stems;   // one per bus channel
+    std::vector<float> master;
+    std::vector<float> input;
+    int stemChannels { 0 };
+
+    void captureBlock (const float* const* s, int numStemChannels,
+                       const float* const* m, int masterChannels,
+                       const float* const* in, int inputChannels,
+                       int numSamples) override
+    {
+        stemChannels = numStemChannels;
+        if ((int) stems.size() < numStemChannels) stems.resize ((size_t) numStemChannels);
+
+        for (int ch = 0; ch < numStemChannels; ++ch)
+            for (int i = 0; i < numSamples; ++i)
+                stems[(size_t) ch].push_back (s[ch][i]);
+
+        if (masterChannels > 0 && m[0] != nullptr)
+            for (int i = 0; i < numSamples; ++i) master.push_back (m[0][i]);
+
+        if (inputChannels > 0 && in != nullptr && in[0] != nullptr)
+            for (int i = 0; i < numSamples; ++i) input.push_back (in[0][i]);
+    }
+};
 
 /** Renders `numSamples` through the engine and returns the mono output. */
 static std::vector<float> render (SequencerEngine& engine, int numSamples,
@@ -925,6 +956,465 @@ int main()
         out = render (engine, 2000);
         check (peakBetween (out, 0, (int) out.size()) == 0.0f,
                "muting the sample tracks silences them for a clean resample");
+    }
+
+    // --- groove: swing actually moves the hit -------------------------------
+    {
+        SamplePool pool;
+        loadFlat (pool, 5, 0.5f, 1000);
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (1.0f);
+
+        auto pk = dtk::blankPatternKit (9);
+        pk.kit.sounds[0].sampleSlot = 5;
+        dtk::PatternEditor ed (pk);
+        ed.setLength (16);
+        ed.setTempo (120.0);
+        ed.setTrig (0, 0, true);      // even step: never swung
+        ed.setTrig (0, 1, true);      // odd step: swung
+        ed.setVelocity (0, 0, 127);
+        ed.setVelocity (0, 1, 127);
+
+        // Straight first, as a reference.
+        engine.updateFromPattern (pk, dtk::Groove {});
+        engine.start();
+        auto straight = render (engine, stepSamples * 4);
+        const int straightOdd = firstOnset (straight, 0.1f, stepSamples - 2);
+        engine.stop();
+        render (engine, 512);
+
+        // Now the same pattern at maximum swing.
+        dtk::Groove g;
+        g.swing = 75.0;
+        engine.updateFromPattern (pk, g);
+        engine.start();
+        auto swung = render (engine, stepSamples * 4);
+        const int swungEven = firstOnset (swung, 0.1f, 0);
+        const int swungOdd = firstOnset (swung, 0.1f, stepSamples - 2);
+
+        check (std::abs (straightOdd - stepSamples) <= 2,
+               "without swing the odd step lands on the grid");
+        check (swungEven <= 2, "swing leaves the downbeat exactly where it was");
+
+        // 75% swing = half a step late. stepSamples/2 = 3000.
+        const int expected = stepSamples + stepSamples / 2;
+        check (std::abs (swungOdd - expected) <= 64,
+               "the swung step lands half a step late (" + juce::String (swungOdd)
+                   + " vs " + juce::String (expected) + ")");
+    }
+
+    // --- groove is sample-accurate regardless of buffer size -----------------
+    {
+        SamplePool pool;
+        loadFlat (pool, 5, 0.5f, 1000);
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (1.0f);
+
+        auto pk = dtk::blankPatternKit (9);
+        pk.kit.sounds[0].sampleSlot = 5;
+        dtk::PatternEditor ed (pk);
+        ed.setLength (16);
+        ed.setTempo (120.0);
+        ed.setTrig (0, 1, true);
+        ed.setVelocity (0, 1, 127);
+
+        dtk::Groove g;
+        g.swing = 75.0;
+
+        engine.updateFromPattern (pk, g);
+        engine.start();
+        const auto small = render (engine, stepSamples * 3, 64);
+        const int a = firstOnset (small, 0.1f, stepSamples - 2);
+        engine.stop();
+        render (engine, 512);
+
+        engine.updateFromPattern (pk, g);
+        engine.start();
+        const auto odd = render (engine, stepSamples * 3, 337);
+        const int b = firstOnset (odd, 0.1f, stepSamples - 2);
+
+        check (std::abs (a - b) <= 2,
+               "a swung hit lands in the same place at 64 and 337 sample blocks");
+    }
+
+    // --- a per-track shift moves only that track -----------------------------
+    {
+        SamplePool pool;
+        loadFlat (pool, 5, 0.5f, 600);
+        loadFlat (pool, 6, 0.5f, 600);
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (1.0f);
+
+        auto pk = dtk::blankPatternKit (9);
+        pk.kit.sounds[0].sampleSlot = 5;
+        pk.kit.sounds[1].sampleSlot = 6;
+        dtk::PatternEditor ed (pk);
+        ed.setLength (16);
+        ed.setTempo (120.0);
+        ed.setTrig (0, 0, true);
+        ed.setVelocity (0, 0, 127);
+
+        dtk::Groove g;
+        g.tracks[0].timingShiftMs = 20.0;      // 20 ms at 48 kHz = 960 samples
+
+        engine.updateFromPattern (pk, g);
+        engine.start();
+        const auto out = render (engine, stepSamples * 2);
+        const int onset = firstOnset (out, 0.1f, 0);
+
+        check (std::abs (onset - 960) <= 64,
+               "a 20 ms track shift delays the hit by about 960 samples, got "
+                   + juce::String (onset));
+    }
+
+    // --- probability ---------------------------------------------------------
+    {
+        SamplePool pool;
+        loadFlat (pool, 5, 0.5f, 1000);
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (1.0f);
+
+        auto pk = dtk::blankPatternKit (9);
+        pk.kit.sounds[0].sampleSlot = 5;
+        dtk::PatternEditor ed (pk);
+        ed.setLength (16);
+        ed.setTempo (120.0);
+        ed.setTrig (0, 0, true);
+        ed.setVelocity (0, 0, 127);
+
+        dtk::Groove g;
+        g.tracks[0].setProbability (0, 0.0);
+
+        engine.updateFromPattern (pk, g);
+        engine.start();
+        const auto out = render (engine, stepSamples * 2);
+
+        check (peakBetween (out, 0, (int) out.size()) == 0.0f,
+               "a step at probability 0 never sounds");
+    }
+
+    {
+        SamplePool pool;
+        loadFlat (pool, 5, 0.5f, 1000);
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (1.0f);
+
+        auto pk = dtk::blankPatternKit (9);
+        pk.kit.sounds[0].sampleSlot = 5;
+        dtk::PatternEditor ed (pk);
+        ed.setLength (16);
+        ed.setTempo (120.0);
+        ed.setTrig (0, 0, true);
+        ed.setVelocity (0, 0, 127);
+
+        dtk::Groove g;
+        g.tracks[0].setProbability (0, 1.0);
+
+        engine.updateFromPattern (pk, g);
+        engine.start();
+        const auto out = render (engine, stepSamples * 2);
+
+        check (peakBetween (out, 0, 1000) > 0.1f,
+               "a step at probability 1 always sounds");
+    }
+
+    // --- groove also shapes what goes out over MIDI --------------------------
+    {
+        SamplePool pool;
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        CapturingSink sink;
+        engine.setMidiSink (&sink);
+        engine.audioDeviceAboutToStart (nullptr);
+
+        SequencerEngine::RemoteConfig cfg;
+        cfg.enabled = true;
+        cfg.sendClock = false;
+        engine.setRemoteConfig (cfg);
+
+        auto pk = dtk::blankPatternKit (9);
+        dtk::PatternEditor ed (pk);
+        ed.setLength (16);
+        ed.setTempo (120.0);
+        ed.setTrig (0, 1, true);
+
+        dtk::Groove g;
+        g.swing = 75.0;
+        engine.updateFromPattern (pk, g);
+        engine.start();
+        render (engine, stepSamples * 3, 512, &sink);
+
+        double noteAt = -1.0;
+        for (const auto& e : sink.events)
+            if (e.message.isNoteOn() && noteAt < 0.0) noteAt = e.seconds;
+
+        // Step 1 at 120 BPM is 0.125 s; swung it should be ~0.1875 s.
+        check (noteAt > 0.17 && noteAt < 0.21,
+               "the note sent to the instrument is swung too, not just the "
+               "local audio (" + juce::String (noteAt, 4) + " s)");
+    }
+
+    // --- recording taps -----------------------------------------------------
+    {
+        // The invariant the whole stem feature rests on: what the tracks
+        // produce, added together, is the master. If that ever stops being
+        // true the stems are a different mix from the one that was heard.
+        SamplePool pool;
+        loadFlat (pool, 5, 0.5f, 4000);
+        loadFlat (pool, 6, 0.25f, 4000);
+
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (1.0f);
+
+        auto pk = dtk::blankPatternKit (9);
+        pk.kit.sounds[0].sampleSlot = 5;
+        pk.kit.sounds[1].sampleSlot = 6;
+        dtk::PatternEditor ed (pk);
+        ed.setLength (16);
+        ed.setTempo (120.0);
+        ed.setTrig (0, 0, true);  ed.setVelocity (0, 0, 127);
+        ed.setTrig (1, 0, true);  ed.setVelocity (1, 0, 127);
+        ed.setTrig (0, 4, true);  ed.setVelocity (0, 4, 127);
+
+        CollectingTap tap;
+        engine.setAudioTap (&tap);
+        engine.updateFromPattern (pk);
+        engine.start();
+
+        const auto out = render (engine, stepSamples * 8);
+        engine.setAudioTap (nullptr);
+
+        check (! tap.master.empty(), "the tap receives the master");
+        check (tap.stemChannels == 2 * SequencerEngine::numTracks,
+               "with two bus channels for every track");
+        check (tap.master.size() == out.size(),
+               "and one sample of it per sample rendered");
+
+        double worst = 0.0;
+        for (size_t i = 0; i < tap.master.size(); ++i)
+        {
+            double sum = 0.0;
+            for (int t = 0; t < SequencerEngine::numTracks; ++t)
+                sum += tap.stems[(size_t) (2 * t)][i];
+            worst = juce::jmax (worst, std::abs (sum - (double) tap.master[i]));
+        }
+        check (worst < 1.0e-6, "and the stems add back up to it, sample for sample");
+
+        // Each track's sound is on its own bus and nowhere else.
+        float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f;
+        for (size_t i = 0; i < tap.master.size(); ++i)
+        {
+            t0 = juce::jmax (t0, std::abs (tap.stems[0][i]));
+            t1 = juce::jmax (t1, std::abs (tap.stems[2][i]));
+            t2 = juce::jmax (t2, std::abs (tap.stems[4][i]));
+        }
+        check (t0 > 0.4f && t0 < 0.6f, "track 1's own sample is on track 1's bus");
+        check (t1 > 0.2f && t1 < 0.3f, "track 2's quieter one is on track 2's");
+        check (t2 == 0.0f, "and a track that never fired stays silent");
+
+        // Both channels of a bus carry the same thing for a sample voice,
+        // which is exactly what those voices send to the master.
+        bool paired = true;
+        for (size_t i = 0; i < tap.master.size(); ++i)
+            if (std::abs (tap.stems[0][i] - tap.stems[1][i]) > 1.0e-9f) paired = false;
+        check (paired, "a sample voice fills both sides of its bus alike");
+    }
+
+    {
+        // Arming a recorder must not change a single sample of what is heard.
+        auto runOnce = [] (bool withTap)
+        {
+            SamplePool pool;
+            loadFlat (pool, 5, 0.5f, 4000);
+
+            PluginRack rack;
+            SequencerEngine engine (pool, rack);
+            engine.audioDeviceAboutToStart (nullptr);
+            engine.setGain (1.0f);
+
+            auto pk = dtk::blankPatternKit (9);
+            pk.kit.sounds[0].sampleSlot = 5;
+            dtk::PatternEditor ed (pk);
+            ed.setLength (16);
+            ed.setTempo (120.0);
+            for (int st = 0; st < 16; st += 3)
+                { ed.setTrig (0, st, true); ed.setVelocity (0, st, 100 + st); }
+
+            CollectingTap tap;
+            if (withTap) engine.setAudioTap (&tap);
+            engine.updateFromPattern (pk);
+            engine.start();
+            auto out = render (engine, stepSamples * 16);
+            engine.setAudioTap (nullptr);
+            return out;
+        };
+
+        const auto plain = runOnce (false);
+        const auto tapped = runOnce (true);
+
+        check (plain.size() == tapped.size(), "the same length either way");
+
+        bool identical = plain.size() == tapped.size();
+        for (size_t i = 0; i < plain.size() && identical; ++i)
+            if (plain[i] != tapped[i]) identical = false;
+        check (identical,
+               "and the master is bit-identical with a recorder attached");
+    }
+
+    {
+        // An audition is you listening, not part of the arrangement: it
+        // belongs in the master and in no stem.
+        SamplePool pool;
+        loadFlat (pool, 7, 0.4f, 8000);
+
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (1.0f);
+
+        auto pk = dtk::blankPatternKit (9);
+        engine.updateFromPattern (pk);
+
+        CollectingTap tap;
+        engine.setAudioTap (&tap);
+        engine.triggerAudition (7, 60, 1.0f);
+        render (engine, 4000);
+        engine.setAudioTap (nullptr);
+
+        float masterPeak = 0.0f, stemPeak = 0.0f;
+        for (float v : tap.master) masterPeak = juce::jmax (masterPeak, std::abs (v));
+        for (const auto& ch : tap.stems)
+            for (float v : ch) stemPeak = juce::jmax (stemPeak, std::abs (v));
+
+        check (masterPeak > 0.3f, "an audition is heard on the master");
+        check (stemPeak == 0.0f, "but is recorded into no track's stem");
+    }
+
+    {
+        // The device's input has to reach the tap, or there is nothing to
+        // sample the instrument with.
+        SamplePool pool;
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+
+        auto pk = dtk::blankPatternKit (9);
+        engine.updateFromPattern (pk);
+
+        CollectingTap tap;
+        engine.setAudioTap (&tap);
+
+        std::vector<float> inL (512, 0.3f), inR (512, 0.3f);
+        const float* ins[2] = { inL.data(), inR.data() };
+        std::vector<float> outL (512), outR (512);
+        float* outs[2] = { outL.data(), outR.data() };
+        juce::AudioIODeviceCallbackContext ctx;
+
+        engine.audioDeviceIOCallbackWithContext (ins, 2, outs, 2, 512, ctx);
+        engine.setAudioTap (nullptr);
+
+        check (tap.input.size() == 512, "the input arrives at the tap");
+        bool right = ! tap.input.empty();
+        for (float v : tap.input) if (std::abs (v - 0.3f) > 1.0e-9f) right = false;
+        check (right, "unchanged, so it can be sampled as it came in");
+    }
+
+    {
+        // Steps 65-128 have to be heard, in time, and then loop to step 1.
+        SamplePool pool;
+        loadFlat (pool, 5, 0.5f, 200);
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (1.0f);
+
+        auto pk = dtk::blankPatternKit (9);
+        pk.kit.sounds[0].sampleSlot = 5;
+        dtk::PatternEditor ed (pk);
+        ed.setLength (128);
+        ed.setTempo (120.0);
+        for (int st : { 0, 64, 127 }) { ed.setTrig (0, st, true); ed.setVelocity (0, st, 127); }
+        engine.updateFromPattern (pk);
+        engine.start();
+        const auto out = render (engine, stepSamples * 130);
+
+        std::vector<int> onsets;
+        for (size_t i = 0; i < out.size(); ++i)
+            if (std::abs (out[i]) > 0.1f && (onsets.empty() || (int) i - onsets.back() > 1000))
+                onsets.push_back ((int) i);
+
+        const int want[] = { 0, 64, 127, 128 };
+        bool right = onsets.size() == 4;
+        for (size_t i = 0; i < onsets.size() && right; ++i)
+            right = std::abs (onsets[i] - want[i] * (int) stepSamples) <= 2;
+        check (right, "a 128-step pattern plays steps 1, 65 and 128, then loops");
+    }
+
+    {
+        // Multirhythm: T1 follows the 16-step pattern, T2 loops every 12, T3
+        // every 5. Each has one trig on its first step.
+        SamplePool pool;
+        for (int slot : { 5, 6, 7 }) loadFlat (pool, slot, 0.3f, 200);
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (1.0f);
+
+        auto pk = dtk::blankPatternKit (9);
+        dtk::PatternEditor ed (pk);
+        ed.setLength (16);
+        ed.setTempo (120.0);
+        for (int t = 0; t < 3; ++t)
+        {
+            pk.kit.sounds[(size_t) t].sampleSlot = 5 + t;
+            ed.setTrig (t, 0, true);
+            ed.setVelocity (t, 0, 127);
+        }
+        dtk::Groove g;
+        g.tracks[1].length = 12;
+        g.tracks[2].length = 5;
+
+        auto hits = [&] (int steps)
+        {
+            CollectingTap tap;
+            engine.setAudioTap (&tap);
+            render (engine, stepSamples * steps);
+            engine.setAudioTap (nullptr);
+            std::vector<std::vector<int>> out (3);
+            for (int t = 0; t < 3; ++t)
+                for (int s = 0; s < steps; ++s)
+                {
+                    const size_t at = (size_t) (s * (int) stepSamples + 100);
+                    if (std::abs (tap.stems[(size_t) (2 * t)][at]) > 0.1f) out[(size_t) t].push_back (s);
+                }
+            return out;
+        };
+
+        engine.updateFromPattern (pk, g);
+        engine.start();
+        const auto h = hits (50);
+        check (h[0] == std::vector<int> ({ 0, 16, 32, 48 }), "a track without its own length follows the pattern");
+        check (h[1] == std::vector<int> ({ 0, 12, 24, 36, 48 }), "a 12-step track drifts through it and meets it at step 49");
+        check (h[2] == std::vector<int> ({ 0, 5, 10, 15, 20, 25, 30, 35, 40, 45 }), "and a 5-step one is never cut back at the pattern's end");
+
+        // A new pattern starts all tracks from the top. 50 steps in, the next
+        // change is at 64, which is 14 steps away.
+        engine.queuePattern (pk, g);
+        const auto after = hits (14 + 13);
+        check (after[1].back() == 14 + 12 && after[2][after[2].size() - 3] == 14 + 0,
+               "changing pattern starts every track from step 1 again");
     }
 
     std::cout << "\n" << (checks - failures) << "/" << checks << " passed\n";

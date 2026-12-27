@@ -14,6 +14,33 @@
 
 #pragma once
 
+#if DTK_NO_PLUGIN_HOSTING
+
+#include <juce_audio_basics/juce_audio_basics.h>
+
+/** The rack of a build that hosts nothing, such as the terminal version.
+
+    Hosting plugins pulls in the whole graphics half of JUCE. Leaving it out is
+    what lets that build do without X. M1-M8 still play: their notes go out over
+    MIDI instead (SequencerEngine::RemoteConfig::sendMidiTracks). */
+class PluginRack
+{
+public:
+    static constexpr int numSlots = 8;
+    void prepare (double, int) {}
+    void releaseResources() {}
+    juce::String slotName (int) const { return {}; }
+    bool slotLoaded (int) const { return false; }
+    void beginBlock() {}
+    void addNoteOn (int, int, int, int) {}
+    void addNoteOff (int, int, int) {}
+    void addMessage (int, const juce::MidiMessage&, int) {}
+    void renderAndMix (float* const*, int, int, float,
+                       juce::AudioBuffer<float>* = nullptr, int = 0) {}
+};
+
+#else
+
 #include <array>
 #include <memory>
 
@@ -69,8 +96,14 @@ public:
     void addMessage (int slot, const juce::MidiMessage&, int sampleOffset);
 
     /** Runs every loaded plugin for `numSamples` and mixes it into `out`. */
+    /** `stemBuses`, when given, also receives each slot's own contribution:
+        slot s goes to channels firstStemChannel + 2s and + 2s + 1. It is an
+        extra copy beside the mix, never instead of it, so what reaches the
+        master is the same whether or not anyone is recording. */
     void renderAndMix (float* const* out, int numChannels, int numSamples,
-                       float masterGain);
+                       float masterGain,
+                       juce::AudioBuffer<float>* stemBuses = nullptr,
+                       int firstStemChannel = 0);
 
     /** Test hook: the MIDI queued for a slot in the current block. */
     const juce::MidiBuffer& pendingMidi (int slot) const;
@@ -113,3 +146,5 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE (PluginRack)
 };
+
+#endif

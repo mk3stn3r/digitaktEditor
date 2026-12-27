@@ -1,0 +1,46 @@
+{
+  "Name": "Sting",
+  "Version": "1.1.1",
+  "Factory Info": {
+    "Vendor": "Iftah",
+    "URL": "https://www.if-tah.com",
+    "E-Mail": "hello@if-tah.com",
+    "Flags": {
+      "Unicode": true,
+      "Classes Discardable": false,
+      "Component Non Discardable": false,
+    },
+  },
+  "Classes": [
+    {
+      "CID": "56535453746E677374696E6700000000",
+      "Category": "Audio Module Class",
+      "Name": "Sting",
+      "Vendor": "Iftah",
+      "Version": "1.1.1",
+      "SDKVersion": "VST 3.8.0",
+      "Sub Categories": [
+        "Fx",
+      ],
+      "Class Flags": 0,
+      "Cardinality": 2147483647,
+      "Snapshots": [
+      ],
+    },
+    {
+      "CID": "56534553746E677374696E6700000000",
+      "Category": "Component Controller Class",
+      "Name": "Sting",
+      "Vendor": "Iftah",
+      "Version": "1.1.1",
+      "SDKVersion": "VST 3.8.0",
+      "Sub Categories": [
+        "Fx",
+      ],
+      "Class Flags": 0,
+      "Cardinality": 2147483647,
+      "Snapshots": [
+      ],
+    },
+  ],
+}

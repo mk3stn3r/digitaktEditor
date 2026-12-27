@@ -24,6 +24,8 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
 
+#include "SampleProcessing.h"
+
 class SamplePool
 {
 public:
@@ -34,7 +36,15 @@ public:
 
     struct Slot
     {
+        /** What playback reads: raw, with processing applied. */
         Audio audio;
+        /** The untouched original.
+
+            Processing always re-derives from this rather than from the last
+            result, so moving a slider does not compound - and resetting to
+            default is a pointer swap, not a reload. */
+        std::shared_ptr<const std::vector<float>> raw;
+        dtk::SlotProcessing processing;
         juce::String name;
         juce::File source;
 
@@ -58,6 +68,14 @@ public:
     void clearAll();
 
     const Slot& slot (int slot) const;
+
+    /** Replaces a slot's processing and rebuilds its playback buffer from the
+        raw audio. Message thread only. */
+    void setProcessing (int slot, const dtk::SlotProcessing&);
+    dtk::SlotProcessing processing (int slot) const;
+
+    /** The raw samples of a slot, for the offline renderer. */
+    const std::vector<float>* rawSamples (int slot) const;
     int numLoaded() const;
     juce::String slotDescription (int slot) const;
     /** The lowest usable slot with nothing in it, or -1 when the pool is full. */
@@ -69,6 +87,12 @@ public:
     Audio audioForSlot (int slot) const noexcept;
 
 private:
+    /** Swaps a slot's contents in. What it held before is freed here, on the
+        message thread, never while the lock is held and never by a voice. */
+    void replace (int slot, Slot next);
+    void freeRetired();
+    std::vector<Audio> retired;     // still sounding when their slot changed
+
     std::array<Slot, numSlots> slots;
     mutable juce::SpinLock lock;
     static const Slot emptySlot;

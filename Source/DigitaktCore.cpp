@@ -5,6 +5,8 @@
 
 #include "DigitaktCore.h"
 
+#include <sstream>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -421,8 +423,10 @@ bool Track::anyTrigs() const
 std::optional<int> Track::lock (const std::string& name, int step) const
 {
     const auto* map = lockMapFor (version);
-    if (map == nullptr || ! map->has (name)) return std::nullopt;
-    const size_t off = map->arrays.at (name) + (size_t) step;
+    if (map == nullptr) return std::nullopt;
+    const auto found = map->arrays.find (name);
+    if (found == map->arrays.end()) return std::nullopt;
+    const size_t off = found->second + (size_t) step;
     if (off >= skip1.size()) return std::nullopt;
     const uint8_t v = skip1[off];
     return v == noLock ? std::nullopt : std::optional<int> ((int) v);
@@ -740,6 +744,11 @@ static std::optional<int> decodeSampleLock (Device device, uint16_t v)
 
 const PLock* SampleLockLane::find (const PatternKit& pk, int track)
 {
+    // Most patterns lock no samples at all, and this is asked for every step.
+    if (std::none_of (pk.pattern.plocks.begin(), pk.pattern.plocks.end(),
+                      [track] (const PLock& p) { return p.active() && p.track == track; }))
+        return nullptr;
+
     const auto paramId = sampleParamId (pk.kit.version);
     if (! paramId || ! pk.isAudioTrack (track)) return nullptr;
 
@@ -853,6 +862,115 @@ bool PatternKit::isAudioTrack (int t) const
     return t >= 0 && t < 16 && ((*kit.midiMask & (1u << t)) == 0);
 }
 
+int PatternKit::totalSteps() const
+{
+    return std::max (128, numSteps (pattern.version.device));
+}
+
+int PatternKit::totalLength() const
+{
+    return isLong() ? numSteps (pattern.version.device) + extraSteps
+                    : pattern.length();
+}
+
+void PatternKit::setTotalLength (int steps)
+{
+    const int own = numSteps (pattern.version.device);
+    steps = std::clamp (steps, 1, totalSteps());
+
+    pattern.setLength (std::min (steps, own));
+    extraSteps = std::max (0, steps - own);
+
+    // Shortening keeps the second half, so lengthening again brings it back.
+    if (extraSteps > 0) { int s = own; halfForWriting (s); }
+}
+
+const PatternKit* PatternKit::halfFor (int& step) const
+{
+    const int own = numSteps (pattern.version.device);
+    if (step < 0 || step >= totalSteps()) return nullptr;
+    if (step < own) return this;
+    if (second.empty()) return nullptr;
+    step -= own;
+    return &second.front();
+}
+
+PatternKit& PatternKit::halfForWriting (int& step)
+{
+    const int own = numSteps (pattern.version.device);
+    if (step < own) return *this;
+
+    if (second.empty())
+    {
+        // Start from a blank rather than from a copy of steps 1-64: a pattern
+        // holds per-step fields nobody has identified, and copying would
+        // bring them along invisibly.
+        PatternKit half;
+        try
+        {
+            half = blankPatternKit (pattern.version.value);
+        }
+        catch (const std::exception&)
+        {
+            half = *this;
+            half.extraSteps = 0;
+            PatternEditor (half).clearAll();
+        }
+        second.push_back (std::move (half));
+    }
+
+    step -= own;
+    return second.front();
+}
+
+bool PatternKit::trigAt (int track, int step) const
+{
+    const auto* half = halfFor (step);
+    return half != nullptr && track >= 0 && track < (int) half->pattern.tracks.size()
+        && half->pattern.tracks[(size_t) track].trig (step);
+}
+
+std::optional<int> PatternKit::lockAt (int track, const std::string& name, int step) const
+{
+    const auto* half = halfFor (step);
+    if (half == nullptr || track < 0 || track >= (int) half->pattern.tracks.size())
+        return std::nullopt;
+    return half->pattern.tracks[(size_t) track].lock (name, step);
+}
+
+std::optional<int> PatternKit::sampleLockAt (int track, int step) const
+{
+    const auto* half = halfFor (step);
+    return half == nullptr ? std::nullopt : SampleLockLane::get (*half, track, step);
+}
+
+bool PatternKit::anyTrigsOn (int track) const
+{
+    if (track < 0 || track >= (int) pattern.tracks.size()) return false;
+    if (pattern.tracks[(size_t) track].anyTrigs()) return true;
+    return isLong() && second.front().pattern.tracks[(size_t) track].anyTrigs();
+}
+
+PatternKit PatternKit::secondHalfForDevice() const
+{
+    int step = numSteps (pattern.version.device);
+    PatternKit copy = *this;
+    PatternKit half = copy.halfForWriting (step);
+
+    half.kit              = kit;
+    half.pattern.nameRaw  = pattern.nameRaw;
+    half.pattern.kitIndex = pattern.kitIndex;
+    half.pattern.skip2    = pattern.skip2;      // tempo and pattern settings
+    half.pattern.setLength (std::max (1, extraSteps));
+
+    // Track defaults: a step with no note lock has to play the same note in
+    // either half.
+    for (size_t t = 0; t < half.pattern.tracks.size() && t < pattern.tracks.size(); ++t)
+        half.pattern.tracks[t].skip2 = pattern.tracks[t].skip2;
+
+    return half;
+}
+
 PatternKit PatternKit::parse (Reader& r, Device device)
 {
     PatternKit pk;
@@ -898,6 +1016,98 @@ void ProjectSettings::build (Writer& w) const
     w.u32 ((uint32_t) version.value).raw (skip1);
     for (const auto& s : samples) s.build (w);
     w.raw (skip2);
+}
+
+//==============================================================================
+std::string writeSecondHalves (const std::vector<ElkDump>& dumps)
+{
+    static const char* digits = "0123456789abcdef";
+    std::string out;
+
+    for (size_t i = 0; i < dumps.size(); ++i)
+    {
+        const auto& pk = dumps[i].patternKit;
+        if (! pk.has_value() || pk->second.empty()) continue;
+
+        out += "pattern " + std::to_string (i) + " " + std::to_string (dumps[i].index)
+             + " " + std::to_string (pk->extraSteps) + " ";
+        for (uint8_t b : pk->second.front().toBytes())
+        {
+            out += digits[b >> 4];
+            out += digits[b & 15];
+        }
+        out += "\n";
+    }
+
+    return out.empty() ? out : "# digitakt-editor steps 65-128 v1\n" + out;
+}
+
+int readSecondHalves (const std::string& text, std::vector<ElkDump>& dumps,
+                      std::string& error)
+{
+    std::istringstream lines (text);
+    std::string line;
+    int restored = 0;
+
+    auto nibble = [] (char c) -> int
+    {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+
+    while (std::getline (lines, line))
+    {
+        if (line.empty() || line[0] == '#') continue;
+
+        std::istringstream fields (line);
+        std::string tag, hex;
+        size_t at = 0;
+        int slot = 0, extra = 0;
+
+        if (! (fields >> tag >> at >> slot >> extra >> hex) || tag != "pattern"
+            || extra < 0 || extra > 64 || hex.size() % 2 != 0)
+        {
+            error = "an entry could not be read";
+            continue;
+        }
+
+        // Both the position and the slot must match, so a sidecar left behind
+        // by a different file is not grafted onto this one.
+        if (at >= dumps.size() || ! dumps[at].patternKit.has_value()
+            || dumps[at].index != slot)
+        {
+            error = "an entry belongs to a pattern that is not in this file";
+            continue;
+        }
+
+        Bytes data;
+        data.reserve (hex.size() / 2);
+        bool good = true;
+        for (size_t i = 0; i + 1 < hex.size(); i += 2)
+        {
+            const int hi = nibble (hex[i]), lo = nibble (hex[i + 1]);
+            if (hi < 0 || lo < 0) { good = false; break; }
+            data.push_back ((uint8_t) (hi * 16 + lo));
+        }
+
+        try
+        {
+            if (! good) throw DigitaktError ("bad digit");
+            auto& pk = *dumps[at].patternKit;
+            auto half = PatternKit::fromBytes (data, dumps[at].device);
+            if (half.pattern.tracks.size() != pk.pattern.tracks.size())
+                throw DigitaktError ("track count");
+            pk.second.assign (1, std::move (half));
+            pk.extraSteps = extra;
+            ++restored;
+        }
+        catch (const std::exception&)
+        {
+            error = "an entry is damaged";
+        }
+    }
+    return restored;
 }
 
 //==============================================================================
@@ -1139,50 +1349,59 @@ PatternKit blankPatternKit (int storageVersion)
 //==============================================================================
 Step PatternEditor::get (int track, int step) const
 {
-    const auto& tr = kit.pattern.tracks[(size_t) track];
     Step s;
+    const auto* half = kit.halfFor (step);
+    if (half == nullptr) return s;
+
+    const auto& tr = half->pattern.tracks[(size_t) track];
     s.trig       = tr.trig (step);
     s.note       = tr.lock ("note", step);
     s.velocity   = tr.lock ("velocity", step);
     s.length     = tr.lock ("length", step);
     s.sampleSlot = tr.soundPLock (step);
-    s.sampleLock = SampleLockLane::get (kit, track, step);
+    s.sampleLock = SampleLockLane::get (*half, track, step);
     return s;
 }
 
 void PatternEditor::setTrig (int track, int step, bool on)
 {
-    kit.pattern.tracks[(size_t) track].setTrig (step, on);
+    auto& half = kit.halfForWriting (step);
+    half.pattern.tracks[(size_t) track].setTrig (step, on);
 }
 
 void PatternEditor::setNote (int track, int step, std::optional<int> v)
 {
-    kit.pattern.tracks[(size_t) track].setLock ("note", step, v);
+    auto& half = kit.halfForWriting (step);
+    half.pattern.tracks[(size_t) track].setLock ("note", step, v);
 }
 
 void PatternEditor::setVelocity (int track, int step, std::optional<int> v)
 {
-    kit.pattern.tracks[(size_t) track].setLock ("velocity", step, v);
+    auto& half = kit.halfForWriting (step);
+    half.pattern.tracks[(size_t) track].setLock ("velocity", step, v);
 }
 
 void PatternEditor::setStepLength (int track, int step, std::optional<int> v)
 {
-    kit.pattern.tracks[(size_t) track].setLock ("length", step, v);
+    auto& half = kit.halfForWriting (step);
+    half.pattern.tracks[(size_t) track].setLock ("length", step, v);
 }
 
 void PatternEditor::setSoundPoolLock (int track, int step, std::optional<int> v)
 {
-    kit.pattern.tracks[(size_t) track].setSoundPLock (step, v);
+    auto& half = kit.halfForWriting (step);
+    half.pattern.tracks[(size_t) track].setSoundPLock (step, v);
 }
 
 bool PatternEditor::setSampleLock (int track, int step, std::optional<int> slot)
 {
-    return SampleLockLane::set (kit, track, step, slot);
+    auto& half = kit.halfForWriting (step);
+    return SampleLockLane::set (half, track, step, slot);
 }
 
 std::optional<int> PatternEditor::sampleLock (int track, int step) const
 {
-    return SampleLockLane::get (kit, track, step);
+    return kit.sampleLockAt (track, step);
 }
 
 void PatternEditor::clearTrack (int track)
@@ -1194,11 +1413,14 @@ void PatternEditor::clearTrack (int track)
     if (const auto* map = lockMapFor (tr.version))
         for (const char* name : { "note", "velocity", "length" })
             if (map->has (name))
-                for (int i = 0; i < stepCount(); ++i)
+                for (int i = 0; i < (int) tr.steps.size(); ++i)
                     tr.setLock (name, i, std::nullopt);
 
     for (auto& b : tr.soundPLocks) b = noLock;
     SampleLockLane::clearTrack (kit, track);
+
+    if (! kit.second.empty())
+        PatternEditor (kit.second.front()).clearTrack (track);
 }
 
 void PatternEditor::clearAll()

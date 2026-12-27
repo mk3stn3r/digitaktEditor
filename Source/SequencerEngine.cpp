@@ -1,8 +1,46 @@
 #include "SequencerEngine.h"
 
-#include <cmath>
+#if JUCE_LINUX
+ #include <sched.h>
+#endif
 
-void SequencerEngine::updateFromPattern (const dtk::PatternKit& pk)
+/** Puts the calling thread ahead of everything ordinary, so that drawing or a
+    file being written cannot make the sound drop out. JUCE does not on Linux.
+    Without permission (see "Raspberry Pi" in the README) nothing changes. */
+static void raiseAudioPriority()
+{
+   #if JUCE_LINUX
+    sched_param p {};
+    p.sched_priority = 20;
+    // Threads a hosted plugin starts from here must not inherit it.
+    sched_setscheduler (0, SCHED_RR | SCHED_RESET_ON_FORK, &p);
+   #endif
+}
+
+#include <cmath>
+#include <utility>
+
+void SequencerEngine::queuePattern (const dtk::PatternKit& pk,
+                                    const dtk::Groove& groove)
+{
+    buildSnapshot (pk, groove);
+    queuedSnapshot.store (writeSnapshot);
+    queued.store (true);
+}
+
+void SequencerEngine::updateFromPattern (const dtk::PatternKit& pk,
+                                         const dtk::Groove& groove)
+{
+    buildSnapshot (pk, groove);
+    liveSnapshot.store (writeSnapshot);
+
+    // An explicit update supersedes anything waiting for the loop point.
+    queued.store (false);
+    queuedSnapshot.store (-1);
+}
+
+void SequencerEngine::buildSnapshot (const dtk::PatternKit& pk,
+                                     const dtk::Groove& groove)
 {
     // Write into a buffer the audio thread is not reading, then publish it.
     // With four buffers and a single writer, a reader would have to be four
@@ -11,12 +49,22 @@ void SequencerEngine::updateFromPattern (const dtk::PatternKit& pk)
     auto& s = snapshots[writeSnapshot];
 
     s.tempo  = pk.pattern.tempo();
-    s.length = juce::jlimit (1, maxSteps, pk.pattern.length());
+    s.length = juce::jlimit (1, maxSteps, pk.totalLength());
 
-    const int steps = juce::jmin ((int) pk.pattern.tracks.size() > 0
-                                      ? (int) pk.pattern.tracks[0].steps.size()
-                                      : 0,
-                                  maxSteps);
+    for (int t = 0; t < numTracks; ++t)
+    {
+        s.trackSwing[t]   = dtk::Groove::effectiveSwing (groove, t);
+        s.trackShiftMs[t] = t < dtk::Groove::maxTracks
+                                ? groove.tracks[(size_t) t].timingShiftMs : 0.0;
+        s.trackLength[t]  = t < dtk::Groove::maxTracks
+                                ? juce::jlimit (0, maxSteps, groove.tracks[(size_t) t].length) : 0;
+        s.cutGroup[t]     = t < dtk::Groove::maxTracks
+                                ? groove.tracks[(size_t) t].cutGroup
+                                : dtk::CutGroup::own;
+    }
+
+    const int steps = juce::jmin (pk.totalSteps(), maxSteps);
+    static const std::string note ("note"), velocity ("velocity"), length ("length");
 
     for (int t = 0; t < numTracks; ++t)
     {
@@ -26,6 +74,7 @@ void SequencerEngine::updateFromPattern (const dtk::PatternKit& pk)
         const bool audio = haveTrack && pk.isAudioTrack (t);
         const int trackSlot = (audio && t < (int) pk.kit.sounds.size())
                                   ? pk.kit.sounds[(size_t) t].sampleSlot : 0;
+        if (t < numAudioTracks) s.trackSlot[t] = trackSlot;
 
         for (int i = 0; i < maxSteps; ++i)
         {
@@ -33,32 +82,35 @@ void SequencerEngine::updateFromPattern (const dtk::PatternKit& pk)
             if (haveTrack && i < steps)
             {
                 const auto& tr = pk.pattern.tracks[(size_t) t];
-                d.trig = tr.trig (i);
+                d.trig = pk.trigAt (t, i);
                 if (d.trig)
                 {
-                    d.note     = tr.lock ("note", i).value_or (tr.defaultNote());
-                    d.velocity = tr.lock ("velocity", i).value_or (tr.defaultVelocity());
-                    d.length   = tr.lock ("length", i).value_or (0);
+                    d.note     = pk.lockAt (t, note, i).value_or (tr.defaultNote());
+                    d.velocity = pk.lockAt (t, velocity, i).value_or (tr.defaultVelocity());
+                    d.length   = pk.lockAt (t, length, i).value_or (0);
                     // A sample p-lock overrides the track's kit sample. MIDI
                     // tracks have no sample, so the slot stays 0 for them.
                     d.slot     = audio
-                        ? dtk::SampleLockLane::get (pk, t, i).value_or (trackSlot)
+                        ? pk.sampleLockAt (t, i).value_or (trackSlot)
                         : 0;
+                    d.probability = t < dtk::Groove::maxTracks
+                        ? (float) groove.tracks[(size_t) t].probabilityAt (i)
+                        : 1.0f;
                 }
             }
             s.steps[t][i] = d;
         }
     }
-
-    liveSnapshot.store (writeSnapshot);
 }
 
 void SequencerEngine::start()
 {
     stepIndex.store (0);
+    sinceStart.store (0);
     samplesUntilNextStep = 0.0;
     samplesUntilNextClock = 0.0;
     pendingStart.store (true);
+    relocate.store (true);      // while a DAW runs, join it where it is
     playing.store (true);
 }
 
@@ -168,6 +220,8 @@ void SequencerEngine::emitPluginNoteOn (int midiTrack, const StepData& d,
 
     const int note = juce::jlimit (0, 127, d.note);
     rack.addNoteOn (midiTrack, note, d.velocity, offset);
+    trackMidi.addEvent (juce::MidiMessage::noteOn (9 + midiTrack, note,
+                            (juce::uint8) juce::jlimit (1, 127, d.velocity)), offset);
 
     pluginNote[midiTrack] = note;
     pluginGateLeft[midiTrack] = d.length > 0 ? d.length * samplesPerStep
@@ -180,6 +234,8 @@ void SequencerEngine::emitPluginNoteOff (int midiTrack, int offset)
     if (pluginNote[midiTrack] < 0) return;
 
     rack.addNoteOff (midiTrack, pluginNote[midiTrack], offset);
+    trackMidi.addEvent (juce::MidiMessage::noteOff (9 + midiTrack, pluginNote[midiTrack]),
+                        offset);
     pluginNote[midiTrack] = -1;
     pluginGateLeft[midiTrack] = -1.0;
 }
@@ -193,10 +249,31 @@ void SequencerEngine::triggerAudition (int slot, int note, float velocity)
 
 void SequencerEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
-    sampleRate = device != nullptr ? device->getCurrentSampleRate() : 48000.0;
-    if (sampleRate <= 0.0) sampleRate = 48000.0;
+    newAudioThread.store (true);
+    prepare (device != nullptr ? device->getCurrentSampleRate() : 48000.0,
+             device != nullptr ? device->getCurrentBufferSizeSamples() : 0);
+    if (clock != nullptr)
+        clock->clockAboutToStart (sampleRate, device != nullptr
+            ? device->getOutputLatencyInSamples() / sampleRate : 0.0);
+}
+
+void SequencerEngine::prepare (double newRate, int blockSize)
+{
+    sampleRate = newRate > 0.0 ? newRate : 48000.0;
+    publishedRate.store (sampleRate);
+    hostRunning = false;
+    trackMidi.ensureSize (2048);
+
+    // Sized here, on the message thread, so the audio thread never allocates
+    // when a recording starts. Two channels per track: the sample voices put
+    // the same value in both, the hosted instruments put their real stereo
+    // there, and either way the stems add back up to the master.
+    const int maxBlock = blockSize > 0 ? blockSize : 2048;
+    stemBuses.setSize (2 * numTracks, juce::jmax (1024, maxBlock * 2), false, true, true);
+    stemBuses.clear();
     samplesUntilNextStep = 0.0;
     samplesUntilNextClock = 0.0;
+    for (auto& p : pending) p.active = false;
     for (auto& v : voices) v.reset();
     auditionVoice.reset();
     for (int t = 0; t < numAudioTracks; ++t)
@@ -209,8 +286,7 @@ void SequencerEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
         pluginNote[t] = -1;
         pluginGateLeft[t] = -1.0;
     }
-    rack.prepare (sampleRate, device != nullptr
-                                  ? device->getCurrentBufferSizeSamples() : 512);
+    rack.prepare (sampleRate, blockSize > 0 ? blockSize : 512);
     externalCollector.reset (sampleRate);
 }
 
@@ -236,42 +312,115 @@ void SequencerEngine::startVoice (Voice& v, const SamplePool::Audio& audio,
     v.active = true;
 }
 
+bool SequencerEngine::rollFires (float probability)
+{
+    if (probability >= 1.0f) return true;     // the common case costs nothing
+    if (probability <= 0.0f) return false;
+
+    // xorshift64*: no allocation, no locks, good enough to decide a trig.
+    rngState ^= rngState >> 12;
+    rngState ^= rngState << 25;
+    rngState ^= rngState >> 27;
+    const double r = (double) ((rngState * 0x2545F4914F6CDD1Dull) >> 11)
+                   / (double) (1ull << 53);
+    return r < (double) probability;
+}
+
 void SequencerEngine::fireStep (int step, int sampleOffset)
 {
     const auto& s = snapshots[liveSnapshot.load()];
-    const double samplesPerStep = sampleRate * 60.0 / juce::jmax (30.0, s.tempo) / 4.0;
+    const double samplesPerStep = sampleRate * 60.0 / tempoOf (s) / 4.0;
+    const double stepSeconds = samplesPerStep / juce::jmax (1.0, sampleRate);
 
-    for (int t = numAudioTracks; t < numTracks; ++t)
+    for (int t = 0; t < numTracks; ++t)
     {
-        const auto& d = s.steps[t][step];
-        if (d.trig) emitPluginNoteOn (t - numAudioTracks, d, samplesPerStep,
-                                      sampleOffset);
-    }
-
-    for (int t = 0; t < numAudioTracks; ++t)
-    {
-        const auto& d = s.steps[t][step];
+        // Swing below still goes by `step`: the off-beats belong to the
+        // pattern's grid, whatever length a track has.
+        const int own = s.trackLength[t] > 0
+                      ? (int) (sinceStart.load() % s.trackLength[t]) : step;
+        const auto& d = s.steps[t][own];
         if (! d.trig) continue;
 
-        // The instrument plays its own sample for the track, so a trig is
-        // worth sending even when the local pool has nothing in that slot.
-        emitNoteOn (t, d, samplesPerStep, sampleOffset);
+        // A lost roll is simply not a trig: nothing fires, nothing is cut.
+        if (! rollFires (d.probability)) continue;
 
-        if (d.slot <= 0 || ! localAudio.load()) continue;
+        const double delaySec = dtk::Groove::delayFor (s.trackSwing[t],
+                                                       s.trackShiftMs[t],
+                                                       step, stepSeconds);
+        const double delaySamples = delaySec * sampleRate;
 
-        auto audio = pool.audioForSlot (d.slot);
-        if (audio == nullptr) continue;      // slot is empty locally
+        if (delaySamples < 1.0)
+        {
+            pending[t].active = false;
+            firePendingTrigNow (t, d, sampleOffset, samplesPerStep);
+            continue;
+        }
 
-        const double gate = d.length > 0 ? d.length * samplesPerStep : -1.0;
-        startVoice (voices[t], audio, d.note,
-                    juce::jlimit (0.0f, 1.0f, (float) d.velocity / 127.0f), gate);
+        // Hold it until its delay elapses. The render loop shortens its
+        // chunks to land on the event, so this stays sample-accurate rather
+        // than snapping to a block boundary.
+        pending[t].active = true;
+        pending[t].samplesUntil = delaySamples;
+        pending[t].data = d;
     }
+}
+
+void SequencerEngine::firePendingTrig (int track, int sampleOffset)
+{
+    const auto& s = snapshots[liveSnapshot.load()];
+    const double samplesPerStep = sampleRate * 60.0 / tempoOf (s) / 4.0;
+    firePendingTrigNow (track, pending[track].data, sampleOffset, samplesPerStep);
+}
+
+void SequencerEngine::applyCutGroup (int track)
+{
+    const auto& s = snapshots[liveSnapshot.load()];
+    const auto group = s.cutGroup[track];
+
+    // `own` and `off` reach no further than this track, which already stole
+    // its own voice by starting a new one.
+    if (group == dtk::CutGroup::own || group == dtk::CutGroup::off) return;
+
+    for (int other = 0; other < numAudioTracks; ++other)
+    {
+        if (other == track) continue;
+        if (s.cutGroup[other] != group) continue;
+        voices[other].reset();        // closed hat silencing the open one
+    }
+}
+
+void SequencerEngine::firePendingTrigNow (int t, const StepData& d,
+                                          int sampleOffset, double samplesPerStep)
+{
+    if (t >= numAudioTracks)
+    {
+        emitPluginNoteOn (t - numAudioTracks, d, samplesPerStep, sampleOffset);
+        return;
+    }
+
+    // The instrument plays its own sample for the track, so a trig is
+    // worth sending even when the local pool has nothing in that slot.
+    emitNoteOn (t, d, samplesPerStep, sampleOffset);
+
+    // The cut runs even when this track has nothing to play locally: on the
+    // instrument the trig still sounds, so the choke still belongs.
+    applyCutGroup (t);
+
+    if (d.slot <= 0 || ! localAudio.load()) return;
+
+    auto audio = pool.audioForSlot (d.slot);
+    if (audio == nullptr) return;            // slot is empty locally
+
+    const double gate = d.length > 0 ? d.length * samplesPerStep : -1.0;
+    startVoice (voices[t], audio, d.note,
+                juce::jlimit (0.0f, 1.0f, (float) d.velocity / 127.0f), gate);
 }
 
 void SequencerEngine::advanceStep (int sampleOffset)
 {
     const auto& s = snapshots[liveSnapshot.load()];
     int next = stepIndex.load() + 1;
+    sinceStart.fetch_add (1);
 
     if (next >= s.length)
     {
@@ -282,19 +431,142 @@ void SequencerEngine::advanceStep (int sampleOffset)
             return;
         }
         next = 0;
+
+        // The loop point is the only place a chain may change pattern.
+        if (queued.exchange (false))
+        {
+            const int staged = queuedSnapshot.exchange (-1);
+            if (staged >= 0) liveSnapshot.store (staged);
+            sinceStart.store (0);       // a new pattern starts from its top
+        }
+        wrapped.store (true);
     }
     stepIndex.store (next);
     fireStep (next, sampleOffset);
 }
 
+//== following a DAW ==========================================================
+void SequencerEngine::syncToHost (const HostPosition* host, int numSamples)
+{
+    if (host == nullptr || ! host->playing)
+    {
+        // The DAW stopping stops the pattern. A pattern that was started here,
+        // with the DAW standing still, is left alone.
+        if (hostRunning) { hostRunning = false; stop(); }
+        tempoOverride.store (host != nullptr && host->bpm > 0.0 ? host->bpm : 0.0);
+        return;
+    }
+
+    const double bpm = juce::jmax (30.0, host->bpm);
+    tempoOverride.store (bpm);
+
+    const double samplesPerStep = sampleRate * 60.0 / bpm / 4.0;
+    const double songSteps = host->quarterNotes * 4.0;
+
+    const bool rejoin = relocate.exchange (false);
+    if (rejoin || ! hostRunning || std::abs (host->quarterNotes - expectedQuarter) > 0.01)
+    {
+        locate (songSteps, samplesPerStep);
+        hostRunning = true;
+    }
+    else if (playing.load())
+    {
+        // The song position is the truth. Following it every block keeps
+        // rounding and tempo changes from adding up over a long song.
+        const double ideal = (std::floor (songSteps + 1.0e-6) + 1.0 - songSteps) * samplesPerStep;
+        if (std::abs (ideal - samplesUntilNextStep) < samplesPerStep * 0.25)
+            samplesUntilNextStep = ideal;
+    }
+
+    expectedQuarter = host->quarterNotes + numSamples * bpm / (60.0 * sampleRate);
+}
+
+/** Puts the sequence where the song is, landing on the next step to come. */
+void SequencerEngine::locate (double songSteps, double samplesPerStep)
+{
+    const auto& s = snapshots[liveSnapshot.load()];
+    for (auto& p : pending) p.active = false;
+    allNotesOff (0);
+
+    // The first step at or after this point. Before the song starts (a
+    // pre-roll) that is step 1.
+    const int64_t next = juce::jmax ((int64_t) 0, (int64_t) std::ceil (songSteps - 1.0e-6));
+    const double wait = ((double) next - songSteps) * samplesPerStep;
+
+    if (! looping.load() && next >= s.length) { playing.store (false); return; }
+
+    samplesUntilNextClock = 0.0;
+    if (wait < 0.5)
+    {
+        sinceStart.store (next);
+        stepIndex.store ((int) (next % s.length));
+        samplesUntilNextStep = 0.0;               // fires as the block begins
+    }
+    else
+    {
+        // One step back, so that running out of samples advances onto it.
+        sinceStart.store (next - 1);
+        stepIndex.store (next == 0 ? -1 : (int) ((next - 1) % s.length));
+        samplesUntilNextStep = wait;
+    }
+
+    if (! playing.exchange (true)) pendingStart.store (true);
+    pendingStop.store (false);
+}
+
+void SequencerEngine::playFromHost (const juce::MidiMessage& m, int offset)
+{
+    const int channel = m.getChannel();
+    if (channel > numAudioTracks)
+    {
+        rack.addMessage (channel - numAudioTracks - 1, m, offset);
+        return;
+    }
+    if (channel < 1 || ! m.isNoteOn() || ! localAudio.load()) return;
+
+    const int track = channel - 1;
+    const auto& s = snapshots[liveSnapshot.load()];
+    applyCutGroup (track);
+    if (auto audio = pool.audioForSlot (s.trackSlot[track]))
+        startVoice (voices[track], audio, m.getNoteNumber(), m.getFloatVelocity(), -1.0);
+}
+
+void SequencerEngine::setAudioTap (AudioTap* t)
+{
+    {
+        const juce::SpinLock::ScopedLockType sl (tapLock);
+        tap = t;
+    }
+    tapActive.store (t != nullptr);
+}
+
 void SequencerEngine::audioDeviceIOCallbackWithContext (
-    const float* const*, int, float* const* outputChannelData,
+    const float* const* inputChannelData, int numInputChannels,
+    float* const* outputChannelData,
     int numOutputChannels, int numSamples,
     const juce::AudioIODeviceCallbackContext&)
 {
+    // Fading tails of hosted plugins reach numbers so small that some
+    // processors handle them a hundred times slower.
+    const juce::ScopedNoDenormals noDenormals;
+    if (newAudioThread.exchange (false)) raiseAudioPriority();
+
     for (int ch = 0; ch < numOutputChannels; ++ch)
         if (outputChannelData[ch] != nullptr)
             juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
+
+    if (clock != nullptr)
+    {
+        HostPosition at;
+        syncToHost (clock->clockPosition (numSamples, at) ? &at : nullptr, numSamples);
+    }
+
+    const bool collecting = tapActive.load()
+                         && stemBuses.getNumSamples() >= numSamples;
+    if (collecting)
+        for (int ch = 0; ch < stemBuses.getNumChannels(); ++ch)
+            juce::FloatVectorOperations::clear (stemBuses.getWritePointer (ch),
+                                                numSamples);
 
     // Pick up an audition request without blocking the message thread.
     const int audition = auditionSlot.exchange (-1);
@@ -305,13 +577,21 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
 
     const auto& snap = snapshots[liveSnapshot.load()];
     const double samplesPerStep =
-        sampleRate * 60.0 / juce::jmax (30.0, snap.tempo) / 4.0;
+        sampleRate * 60.0 / tempoOf (snap) / 4.0;
     // 24 pulses per quarter note is the MIDI clock rate, so six per sixteenth.
     const double samplesPerClock = samplesPerStep / 6.0;
 
     const auto cfg = currentRemote();
     midiOut.clear();
+    trackMidi.clear();
     rack.beginBlock();
+
+    // Played in from a DAW. Each note starts a new chunk below, so it sounds
+    // at its own sample rather than at the start of the block.
+    const auto* notesIn = std::exchange (hostMidi, nullptr);
+    static const juce::MidiBuffer noNotes;
+    const auto& liveNotes = notesIn != nullptr ? *notesIn : noNotes;
+    auto liveNote = liveNotes.cbegin();
 
     // Live MIDI from the instrument, dispatched to the hosted plugins by
     // channel. This runs whether or not the transport is playing, so the
@@ -344,6 +624,8 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
     }
     if (pendingStop.exchange (false))
     {
+        // A delayed trig that never fired must not survive the stop.
+        for (auto& p : pending) p.active = false;
         allNotesOff (0);
         if (cfg.enabled && cfg.sendTransport)
             midiOut.addEvent (juce::MidiMessage::midiStop(), 0);
@@ -356,6 +638,14 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
     {
         int block = numSamples - offset;
 
+        while (liveNote != liveNotes.cend() && (*liveNote).samplePosition <= offset)
+        {
+            playFromHost ((*liveNote).getMessage(), offset);
+            ++liveNote;
+        }
+        if (liveNote != liveNotes.cend())
+            block = juce::jmin (block, juce::jmax (1, (*liveNote).samplePosition - offset));
+
         if (playing.load())
         {
             if (samplesUntilNextStep <= 0.0)
@@ -365,41 +655,85 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
                 fireStep (stepIndex.load(), offset);
                 samplesUntilNextStep = samplesPerStep;
             }
+
+            // Any trig whose groove delay has run out fires now.
+            for (int t = 0; t < numTracks; ++t)
+            {
+                if (! pending[t].active || pending[t].samplesUntil > 0.0) continue;
+                pending[t].active = false;
+                firePendingTrig (t, offset);
+            }
+
             block = juce::jmin (block, (int) std::ceil (samplesUntilNextStep));
+
+            // Shorten the chunk so it ends exactly on the next pending trig.
+            // Without this a swung hit would snap to a block boundary, and
+            // the groove would coarsen as the buffer size grew.
+            for (int t = 0; t < numTracks; ++t)
+                if (pending[t].active)
+                    block = juce::jmin (block, (int) std::ceil (pending[t].samplesUntil));
+
             block = juce::jmax (1, block);
         }
 
-        auto renderVoice = [&] (Voice& v)
+        auto renderVoice = [&] (Voice& v, int bus)
         {
             if (! v.active || v.audio == nullptr) return;
 
             const auto* src = v.audio->getReadPointer (0);
-            const int len = v.audio->getNumSamples();
+            const double end = (double) (v.audio->getNumSamples() - 1);
+            const float level = v.gain * masterGain;
 
-            for (int i = 0; i < block; ++i)
+            auto mix = [&] (int at, const float* from, float by, int n)
             {
-                if (v.position >= (double) (len - 1) || v.gateSamplesLeft == 0.0)
-                {
-                    v.reset();
-                    return;
-                }
-
-                const int i0 = (int) v.position;
-                const float frac = (float) (v.position - (double) i0);
-                const float sample = src[i0] + frac * (src[i0 + 1] - src[i0]);
-                const float out = sample * v.gain * masterGain;
-
                 for (int ch = 0; ch < numOutputChannels; ++ch)
                     if (outputChannelData[ch] != nullptr)
-                        outputChannelData[ch][offset + i] += out;
+                        juce::FloatVectorOperations::addWithMultiply (
+                            outputChannelData[ch] + offset + at, from, by, n);
+                if (collecting && bus >= 0)
+                    for (int side = 0; side < 2; ++side)
+                        juce::FloatVectorOperations::addWithMultiply (
+                            stemBuses.getWritePointer (2 * bus + side, offset + at), from, by, n);
+            };
 
-                v.position += v.increment;
-                if (v.gateSamplesLeft > 0.0)
+            // How far this chunk goes: to its end, or the end of the gate.
+            int frames = block;
+            if (v.gateSamplesLeft >= 0.0)
+                frames = (int) juce::jmin ((double) block, std::ceil (v.gateSamplesLeft));
+
+            int done = 0;
+            if (juce::exactlyEqual (v.increment, 1.0)
+                && juce::exactlyEqual (v.position, std::floor (v.position)))
+            {
+                // Original pitch at the sample's own rate, which is what most
+                // steps are: no interpolation, so it runs in one sweep.
+                done = (int) juce::jlimit (0.0, (double) frames, end - v.position);
+                mix (0, src + (int) v.position, level, done);
+                v.position += done;
+            }
+            else
+            {
+                float part[256];
+                while (done < frames && v.position < end)
                 {
-                    v.gateSamplesLeft -= 1.0;
-                    if (v.gateSamplesLeft <= 0.0) { v.reset(); return; }
+                    const int most = juce::jmin (frames - done, (int) std::size (part));
+                    int n = 0;
+                    double position = v.position;
+                    for (; n < most && position < end; ++n)
+                    {
+                        const int i0 = (int) position;
+                        const float frac = (float) (position - (double) i0);
+                        part[n] = src[i0] + frac * (src[i0 + 1] - src[i0]);
+                        position += v.increment;
+                    }
+                    v.position = position;
+                    mix (done, part, level, n);
+                    done += n;
                 }
             }
+
+            if (v.gateSamplesLeft >= 0.0) v.gateSamplesLeft = juce::jmax (0.0, v.gateSamplesLeft - done);
+            if (done < block || juce::exactlyEqual (v.gateSamplesLeft, 0.0)) v.reset();
         };
 
         // Muting the sample tracks takes effect at once, including on voices
@@ -407,8 +741,11 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
         // the Digitakt is recording.
         if (localAudio.load())
         {
-            for (auto& v : voices) renderVoice (v);
-            renderVoice (auditionVoice);
+            for (int t = 0; t < numAudioTracks; ++t) renderVoice (voices[t], t);
+
+            // An audition belongs to no track, so it reaches the master and
+            // no stem: it is you listening, not part of the arrangement.
+            renderVoice (auditionVoice, -1);
         }
 
         // MIDI clock runs on its own subdivision of the step grid.
@@ -448,6 +785,11 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
         if (playing.load())
         {
             samplesUntilNextStep -= (double) block;
+
+            for (int t = 0; t < numTracks; ++t)
+                if (pending[t].active)
+                    pending[t].samplesUntil -= (double) block;
+
             if (samplesUntilNextStep <= 0.0)
             {
                 advanceStep (juce::jmin (numSamples - 1, offset + block));
@@ -460,12 +802,29 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
     // Plugins run once for the whole callback, after every note event for the
     // block has been queued at its correct sample offset.
     rack.renderAndMix (outputChannelData, numOutputChannels, numSamples,
-                       pluginAudio.load() ? masterGain : 0.0f);
+                       pluginAudio.load() ? masterGain : 0.0f,
+                       collecting ? &stemBuses : nullptr,
+                       2 * numAudioTracks);
+
+    if (cfg.sendMidiTracks) midiOut.addEvents (trackMidi, 0, -1, 0);
 
     if (! midiOut.isEmpty())
     {
         const juce::SpinLock::ScopedTryLockType sl (remoteLock);
         if (sl.isLocked() && sink != nullptr)
             sink->sendBlock (midiOut, sampleRate);
+    }
+
+    // Last, so the tap sees the master exactly as it leaves here - plugins
+    // mixed in, gain applied, nothing left to happen to it.
+    if (collecting)
+    {
+        const juce::SpinLock::ScopedTryLockType sl (tapLock);
+        if (sl.isLocked() && tap != nullptr)
+            tap->captureBlock (stemBuses.getArrayOfReadPointers(),
+                               stemBuses.getNumChannels(),
+                               outputChannelData, numOutputChannels,
+                               inputChannelData, numInputChannels,
+                               numSamples);
     }
 }

@@ -7,6 +7,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "SampleProcessing.h"
 #include "SamplePool.h"
 #include "SequencerEngine.h"
 
@@ -45,10 +46,17 @@ private:
     void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
     void listBoxItemClicked (int row, const juce::MouseEvent&) override;
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
+    void selectedRowsChanged (int lastRowSelected) override;
 
     void loadIntoSelected();
     void loadFiles (const juce::StringArray& paths, int firstSlot);
     void clearSelected();
+
+    /** Pulls the selected slot's processing into the knobs. */
+    void refreshProcessing();
+    /** Pushes the knobs back into the pool and rebuilds the playback buffer. */
+    void applyProcessing();
+    int  processingSlot() const;
 
     SamplePool& pool;
     SequencerEngine& engine;
@@ -65,6 +73,23 @@ private:
     juce::Label hint;
 
     std::unique_ptr<juce::FileChooser> chooser;
+
+    //== per-slot processing ==================================================
+    // One strip, acting on the selected slot. Boutique gives every sub-track
+    // its own envelope; here a slot is shared by every track that plays it,
+    // which is how the instrument itself works.
+    struct Knob
+    {
+        juce::Slider slider { juce::Slider::RotaryHorizontalVerticalDrag,
+                              juce::Slider::TextBoxBelow };
+        juce::Label  label;
+    };
+
+    juce::Label      procHeader;
+    Knob             attack, decay, sustain, release, pitch;
+    juce::ToggleButton reverseToggle { "Reverse" };
+    juce::TextButton resetProcButton { "Reset" };
+    bool             updatingProcessing = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PoolPanel)
 };

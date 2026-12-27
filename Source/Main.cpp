@@ -46,7 +46,21 @@ public:
         DTK_LOG ("app", "clean exit");
     }
 
-    void systemRequestedQuit() override { quit(); }
+    void systemRequestedQuit() override
+    {
+        auto* mc = mainWindow != nullptr
+                 ? dynamic_cast<MainComponent*> (mainWindow->getContentComponent()) : nullptr;
+        const auto numbers = mc != nullptr ? mc->unsavedPatterns() : juce::StringArray();
+        if (numbers.isEmpty()) { quit(); return; }
+
+        juce::AlertWindow::showOkCancelBox (
+            juce::MessageBoxIconType::WarningIcon, "Quit without saving?",
+            "These patterns have changes that are not saved:\n\n"
+                + numbers.joinIntoString (", "),
+            "Quit", "Cancel", nullptr,
+            juce::ModalCallbackFunction::create ([] (int result)
+                { if (result != 0) juce::JUCEApplication::quit(); }));
+    }
 
 private:
     class MainWindow : public juce::DocumentWindow
@@ -58,7 +72,9 @@ private:
                               DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
-            setContentOwned (new MainComponent(), true);
+            auto* content = new MainComponent();
+            setContentOwned (content, true);
+            addKeyListener (content->shortcutListener());
             setResizable (true, true);
             setResizeLimits (900, 520, 10000, 10000);
             centreWithSize (getWidth(), getHeight());
@@ -68,6 +84,24 @@ private:
         void closeButtonPressed() override
         {
             JUCEApplication::getInstance()->systemRequestedQuit();
+        }
+
+        ~MainWindow() override
+        {
+            // The listener belongs to the content, so let go of it first.
+            if (auto* mc = dynamic_cast<MainComponent*> (getContentComponent()))
+                removeKeyListener (mc->shortcutListener());
+        }
+
+        /** X11 delivers Ctrl+8 as the character DEL, which matches no shortcut.
+            Anything the shortcuts did not recognise ends up here. */
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            if (key.getKeyCode() == 0x7f && key.getModifiers().isCtrlDown())
+                if (auto* mc = dynamic_cast<MainComponent*> (getContentComponent()))
+                    return mc->shortcutListener()->keyPressed (
+                        juce::KeyPress ('8', key.getModifiers(), 0), this);
+            return DocumentWindow::keyPressed (key);
         }
 
     private:

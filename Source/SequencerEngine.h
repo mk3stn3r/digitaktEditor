@@ -23,7 +23,9 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 
 #include "DigitaktCore.h"
+#include "Groove.h"
 #include "PluginRack.h"
+#include "Recorder.h"
 #include "SamplePool.h"
 
 /** Where the engine's generated MIDI goes.
@@ -43,20 +45,59 @@ public:
     static constexpr int numAudioTracks = 8;
     static constexpr int numMidiTracks = 8;      // M1-M8, hosted as plugins
     static constexpr int numTracks = numAudioTracks + numMidiTracks;
-    static constexpr int maxSteps = 64;
+
+    /** Hands a finished block to whoever is recording.
+
+        The engine does not know what a recording is; it only offers, once a
+        block, the three things anyone could want: the master exactly as it
+        leaves here, one stereo bus per track, and the device's input. The tap
+        runs on the audio thread, so an implementation may not allocate, lock
+        or touch the filesystem - it copies and returns. */
+    struct AudioTap
+    {
+        virtual ~AudioTap() = default;
+        virtual void captureBlock (const float* const* stems, int numStemChannels,
+                                   const float* const* master, int masterChannels,
+                                   const float* const* input, int inputChannels,
+                                   int numSamples) = 0;
+    };
+
+    /** Message thread. Passing nullptr detaches, and waits for any block
+        already in the tap to finish before returning. */
+    void setAudioTap (AudioTap*);
+    static constexpr int maxSteps = 128;
     static constexpr int numSnapshots = 4;
 
     SequencerEngine (SamplePool& p, PluginRack& r) : pool (p), rack (r) {}
     ~SequencerEngine() override = default;
 
-    /** Rebuilds the snapshot the audio thread plays from. Message thread only. */
-    void updateFromPattern (const dtk::PatternKit&);
+    /** Rebuilds the snapshot the audio thread plays from. Message thread only.
+
+        The groove is baked into the snapshot as plain numbers, so the audio
+        thread computes delays with arithmetic alone and never reads a
+        container it might have to allocate. */
+    void updateFromPattern (const dtk::PatternKit&, const dtk::Groove& = {});
+
+    /** Stages a pattern to take over at the next loop point.
+
+        A chain must not switch mid-bar, so the swap happens exactly where the
+        sequence wraps. The message thread is told afterwards by polling
+        `takeWrapped`, rather than the audio thread calling back into it. */
+    void queuePattern (const dtk::PatternKit&, const dtk::Groove& = {});
+    bool hasQueuedPattern() const noexcept { return queued.load(); }
+
+    /** True once per completed pass; clears the flag. */
+    bool takeWrapped() { return wrapped.exchange (false); }
 
     void start();
     void stop();
     bool isPlaying() const noexcept { return playing.load(); }
 
     /** The step currently sounding, or -1 when stopped. For the playhead. */
+    /** Steps played since the pattern started, never wrapping. Tracks with
+        their own length take their position from this. */
+    int64_t stepsSinceStart() const noexcept { return playing.load() ? sinceStart.load() : -1; }
+
     int currentStep() const noexcept { return playing.load() ? stepIndex.load() : -1; }
 
     void setLooping (bool b) noexcept { looping.store (b); }
@@ -81,6 +122,9 @@ public:
         bool sendClock { true };        // 24 ppqn
         bool sendTransport { true };    // start / stop
         bool sendNotes { true };        // trigs on the per-track channels
+        /** M1-M8 as notes on channels 9-16, for external instruments. Works
+            on its own, whether or not the rest is enabled. */
+        bool sendMidiTracks { false };
         int  firstTrackChannel { 1 };   // track 1 -> this channel (1-16)
     };
 
@@ -116,6 +160,47 @@ public:
     /** Test hook: how many external messages have been routed to a slot. */
     int externalMessagesRouted (int slot) const;
 
+    //== running inside a DAW =================================================
+    /** Sets the engine up without an audio device. */
+    void prepare (double sampleRate, int blockSize);
+    double currentSampleRate() const noexcept { return publishedRate.load(); }
+
+    /** Where the DAW's transport is at the start of the coming block. */
+    struct HostPosition
+    {
+        bool   playing { false };
+        double bpm { 120.0 };
+        double quarterNotes { 0.0 };      // since the start of the song
+    };
+
+    /** Audio thread, straight before the callback. The pattern then runs from
+        the song position: step 1 falls on the song's first beat, and a jump in
+        the timeline is a jump here. Pass nullptr to let go of the DAW. */
+    void syncToHost (const HostPosition*, int numSamples);
+
+    /** A clock from outside that is asked at the top of every callback, such as
+        Ableton Link. Returning false means there is nothing to follow. */
+    struct ExternalClock
+    {
+        virtual ~ExternalClock() = default;
+        virtual void clockAboutToStart (double sampleRate, double latencySeconds) = 0;
+        virtual bool clockPosition (int numSamples, HostPosition&) = 0;
+    };
+    /** Set it before the audio starts, and clear it after it stopped. */
+    void setExternalClock (ExternalClock* c) noexcept { clock = c; }
+
+    /** Audio thread, straight before the callback: notes to play now. Channels
+        1-8 play the sample tracks (60 is the original pitch), channels 9-16 go
+        to the instruments on M1-M8. */
+    void setHostMidi (const juce::MidiBuffer* notes) noexcept { hostMidi = notes; }
+
+    /** Audio thread, straight after the callback: what M1-M8 played, on
+        channels 9-16. */
+    const juce::MidiBuffer& midiTrackNotes() const noexcept { return trackMidi; }
+
+    /** The DAW's tempo while following it, otherwise 0. */
+    double hostTempo() const noexcept { return tempoOverride.load(); }
+
     void audioDeviceIOCallbackWithContext (const float* const*, int,
                                            float* const* outputChannelData,
                                            int numOutputChannels, int numSamples,
@@ -131,6 +216,7 @@ private:
         int  velocity { 100 };
         int  length { 0 };        // in steps; 0 = let the sample run out
         int  slot { 0 };          // pool slot number, 0 = off
+        float probability { 1.0f };
     };
 
     struct Snapshot
@@ -138,6 +224,24 @@ private:
         double tempo { 120.0 };
         int    length { 16 };
         StepData steps[numTracks][maxSteps];
+        // Groove, flattened: effective swing and shift per track.
+        double trackSwing[numTracks] {};
+        double trackShiftMs[numTracks] {};
+        int    trackLength[numTracks] {};    // 0 = the pattern's
+        int    trackSlot[numAudioTracks] {};  // the track's own sample
+        dtk::CutGroup cutGroup[numTracks] {};
+    };
+
+    /** A trig whose groove delay has not elapsed yet.
+
+        One slot per track is sufficient: a track fires at most once per step,
+        and a delay is clamped below one step, so a pending trig always
+        resolves before that track's next one. */
+    struct PendingTrig
+    {
+        bool active { false };
+        double samplesUntil { 0.0 };
+        StepData data;
     };
 
     struct Voice
@@ -152,7 +256,24 @@ private:
         void reset() { audio.reset(); active = false; }
     };
 
+    /** The DAW's tempo when following it, else the pattern's. */
+    double tempoOf (const Snapshot& s) const noexcept
+    {
+        const double host = tempoOverride.load();
+        return juce::jmax (30.0, host > 0.0 ? host : s.tempo);
+    }
+    void locate (double songSteps, double samplesPerStep);
+    void playFromHost (const juce::MidiMessage&, int offset);
+
+    void buildSnapshot (const dtk::PatternKit&, const dtk::Groove&);
     void advanceStep (int sampleOffset);
+    void firePendingTrig (int track, int sampleOffset);
+    void firePendingTrigNow (int track, const StepData&, int sampleOffset,
+                             double samplesPerStep);
+    /** Silences the other members of this track's cut group. */
+    void applyCutGroup (int track);
+    /** Cheap, allocation-free roll for the audio thread. */
+    bool rollFires (float probability);
     void emitPluginNoteOn (int midiTrack, const StepData&, double samplesPerStep,
                            int offset);
     void emitPluginNoteOff (int midiTrack, int offset);
@@ -169,16 +290,32 @@ private:
 
     Snapshot snapshots[numSnapshots];
     std::atomic<int> liveSnapshot { 0 };
+    std::atomic<bool> newAudioThread { false };   // set only for a real sound card
+    std::atomic<int> queuedSnapshot { -1 };
+    std::atomic<bool> queued { false };
+    std::atomic<bool> wrapped { false };
     int writeSnapshot = 0;
 
     std::atomic<bool> playing { false };
     std::atomic<bool> looping { true };
     std::atomic<int>  stepIndex { 0 };
+    std::atomic<int64_t> sinceStart { 0 };
     std::atomic<float> gain { 0.8f };
 
     double sampleRate { 48000.0 };
     double samplesUntilNextStep { 0.0 };
+    PendingTrig pending[numTracks];
+    uint64_t rngState { 0x9E3779B97F4A7C15ull };
     Voice voices[numAudioTracks];
+
+    //== recording taps =======================================================
+    // Filled only while a tap is attached. The master's own path is untouched
+    // either way: a bus is an extra addition beside it, never instead of it,
+    // so arming a recorder cannot change what comes out of the speakers.
+    juce::AudioBuffer<float> stemBuses;      // 2 channels per track
+    juce::SpinLock tapLock;
+    AudioTap* tap { nullptr };
+    std::atomic<bool> tapActive { false };
     Voice auditionVoice;
 
     // remote control
@@ -203,6 +340,16 @@ private:
     std::atomic<int>  externalRouted[numMidiTracks] {};
     std::atomic<bool> pendingStart { false };
     std::atomic<bool> pendingStop { false };
+
+    // following a DAW
+    std::atomic<double> tempoOverride { 0.0 };
+    std::atomic<double> publishedRate { 48000.0 };
+    ExternalClock* clock { nullptr };
+    std::atomic<bool> relocate { false };
+    bool   hostRunning { false };         // audio thread only, like the rest
+    double expectedQuarter { 0.0 };
+    const juce::MidiBuffer* hostMidi { nullptr };
+    juce::MidiBuffer trackMidi;
 
     std::atomic<int>   auditionSlot { -1 };
     std::atomic<int>   auditionNote { 60 };

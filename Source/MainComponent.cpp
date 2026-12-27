@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 
+#include "GroovePanel.h"
 #include "Log.h"
 
 namespace
@@ -10,29 +11,9 @@ namespace
     const juce::Colour okCol   { 0xff8fbf7f };
 }
 
-MainComponent::MainComponent()
+MainComponent::MainComponent (Host* h) : host (h)
 {
-    auto addButton = [this] (juce::TextButton& b, std::function<void()> fn)
-    {
-        addAndMakeVisible (b);
-        b.onClick = std::move (fn);
-    };
-
-    addButton (newButton,     [this] { newPattern(); });
-    addButton (openButton,    [this] { openFile(); });
-    addButton (saveButton,    [this] { saveFile (false); });
-    addButton (importButton,  [this] { importMidi(); });
-    addButton (downloadButton, [this] { downloadPattern(); });
-    addButton (receiveButton, [this] { toggleReceive(); });
-    addButton (sendButton,    [this] { sendToDevice(); });
-    addButton (probeButton,   [this] { showProbe(); });
-    addButton (playButton,    [this] { togglePlay(); });
-    addButton (audioButton,   [this] { showAudioSettings(); });
-
-    addAndMakeVisible (loopButton);
-    loopButton.setToggleState (true, juce::dontSendNotification);
-    loopButton.setColour (juce::ToggleButton::textColourId, textCol.withAlpha (0.8f));
-    loopButton.onClick = [this] { engine.setLooping (loopButton.getToggleState()); };
+    addAndMakeVisible (menuBar);
 
     for (auto* l : { &nameLabel, &tempoLabel, &lengthLabel, &slotLabel, &portLabel })
     {
@@ -47,6 +28,7 @@ MainComponent::MainComponent()
     nameEditor.onTextChange = [this]
     {
         if (editor == nullptr) return;
+        registerUndoSnapshot();
         editor->setName (nameEditor.getText().toStdString());
         markDirty();
     };
@@ -55,19 +37,19 @@ MainComponent::MainComponent()
     tempoSlider.setRange (30.0, 300.0, 0.5);
     tempoSlider.onValueChange = [this]
     {
+        if (link.enabled()) { link.setTempo (tempoSlider.getValue()); return; }
         if (editor == nullptr) return;
+        registerUndoSnapshot();
         editor->setTempo (tempoSlider.getValue());
         markDirty();
+        refreshEngine();
     };
 
     addAndMakeVisible (lengthSlider);
-    lengthSlider.setRange (1.0, 64.0, 1.0);
+    lengthSlider.setRange (1.0, 128.0, 1.0);
     lengthSlider.onValueChange = [this]
     {
-        if (editor == nullptr) return;
-        editor->setLength ((int) lengthSlider.getValue());
-        markDirty();
-        grid.repaint();
+        setLengthFromField ((int) lengthSlider.getValue());
     };
 
     addAndMakeVisible (slotSlider);
@@ -129,8 +111,13 @@ MainComponent::MainComponent()
 
     gridViewport.setViewedComponent (&grid, false);
     gridViewport.setScrollBarsShown (true, true);
+    gridPage.addAndMakeVisible (bankBar);
+    bankBar.onSelect = [this] (int n) { selectBankPattern (n); };
+    bankBar.onSave   = [this] { saveBankPattern(); };
     gridPage.addAndMakeVisible (gridViewport);
+    gridPage.onResize = [this] { layoutGrid(); };
     grid.setListener (this);
+    grid.setGroove (&groove);
 
     samplesPanel.setListener (this);
 
@@ -141,35 +128,74 @@ MainComponent::MainComponent()
     tabs.addTab ("+Drive samples", panelBg, &samplesPanel, false);
     tabs.addTab ("Sample pool", panelBg, &poolPanel, false);
     tabs.addTab ("Instruments", panelBg, &instrumentsPanel, false);
+    tabs.addTab ("Arrange", panelBg, &arrangePanel, false);
+    tabs.addTab ("Record", panelBg, &recordPanel, false);
+    // Nobody should update an instrument's OS from inside a DAW.
+    if (host == nullptr) tabs.addTab ("Firmware", panelBg, &firmwarePanel, false);
     tabs.addTab ("Remote", panelBg, &remotePanel, false);
+    arrangePanel.setListener (this);
+    recordPanel.setListener (this);
+    firmwarePanel.setListener (this);
     instrumentsPanel.setListener (this);
     poolPanel.setListener (this);
     remotePanel.setListener (this);
     engine.setMidiSink (&midiSink);
 
-    // Open the default audio output. Failing is not fatal - everything except
-    // local playback still works - so it is reported, not thrown.
-    audioStartupError = audioDevices.initialiseWithDefaultDevices (0, 2);
-    if (audioStartupError.isEmpty())
-    {
-        audioDevices.addAudioCallback (&engine);
-        audioReady = true;
+    // Open the default audio device. Two inputs are asked for as well as two
+    // outputs, because without them the Digitakt cannot be sampled over USB -
+    // it arrives as an ordinary audio input like any other interface.
+    //
+    // Machines with no input at all would refuse that, and an editor that
+    // will not make a sound because it could not find a microphone is worse
+    // than one that cannot sample, so a refusal falls back to output only and
+    // says which it got.
+    std::unique_ptr<juce::XmlElement> savedDevice;
+    sound = SoundSettings::load (SoundSettings::file(), savedDevice);
+    engine.setGain (sound.gain);
 
-        if (auto* d = audioDevices.getCurrentAudioDevice())
-            DTK_LOG ("audio", "opened " + d->getName()
-                     + "  rate=" + juce::String (d->getCurrentSampleRate(), 0)
-                     + " block=" + juce::String (d->getCurrentBufferSizeSamples())
-                     + " outs=" + juce::String (d->getActiveOutputChannels().countNumberOfSetBits()));
+    if (host == nullptr)
+    {
+        engine.setExternalClock (&link);
+
+        // A saved device that is not plugged in falls back to the default one.
+        audioStartupError = audioDevices.initialise (2, 2, savedDevice.get(), true);
+        audioInputsOpen = audioStartupError.isEmpty();
+
+        if (! audioInputsOpen)
+        {
+            DTK_LOG ("audio", "no input available (" + audioStartupError
+                     + ") - retrying with outputs only");
+            audioStartupError = audioDevices.initialise (0, 2, savedDevice.get(), true);
+        }
+
+        if (savedDevice == nullptr) preferDigitaktRate();
+
+        if (audioStartupError.isEmpty())
+        {
+            audioDevices.addAudioCallback (&engine);
+            audioReady = true;
+
+            if (auto* d = audioDevices.getCurrentAudioDevice())
+                DTK_LOG ("audio", "opened " + d->getName()
+                         + "  rate=" + juce::String (d->getCurrentSampleRate(), 0)
+                         + " block=" + juce::String (d->getCurrentBufferSizeSamples())
+                         + " outs=" + juce::String (d->getActiveOutputChannels().countNumberOfSetBits())
+                         + " ins=" + juce::String (d->getActiveInputChannels().countNumberOfSetBits()));
+            else
+                // Reported success but handed back no device: the callback will
+                // never fire, which looks exactly like "Play does nothing".
+                DTK_LOG ("audio", "initialised without error but there is no current "
+                                  "device - playback will be silent");
+        }
         else
-            // Reported success but handed back no device: the callback will
-            // never fire, which looks exactly like "Play does nothing".
-            DTK_LOG ("audio", "initialised without error but there is no current "
-                              "device - playback will be silent");
+        {
+            DTK_LOG ("audio", "could not open an output: " + audioStartupError);
+        }
+        audioDevices.addChangeListener (this);
     }
     else
-    {
-        DTK_LOG ("audio", "could not open an output: " + audioStartupError);
-    }
+        audioReady = true;              // the DAW calls the engine
+
     // Play stays enabled even without a device: clicking it explains the
     // problem, which survives later status messages in a way a startup line
     // does not.
@@ -185,16 +211,32 @@ MainComponent::MainComponent()
     midi.setListener (this);
     requester.setListener (this);
     refreshMidiPorts();
-    // Fast enough to animate the playhead; port scanning is decimated.
-    startTimer (33);
 
-    newPattern();
+    openBankPattern (1);
     refreshAudioOutputName();
-    setSize (1180, 760);
+    if (host == nullptr)
+    {
+        link.setStartStopSync (sound.linkStartStop);
+        if (sound.link) setLinkEnabled (true);
+    }
+    // Last, because the entries ask the tabs, the grid and the engine.
+    commands.registerAllCommandsForTarget (this);
+    commands.setFirstCommandTarget (this);
+    setApplicationCommandManagerToWatch (&commands);
+    menuBar.setModel (this);
+
+    setSize (defaultWidth, defaultHeight);
+
+    // Fast enough to animate the playhead; port scanning is decimated. Last of
+    // all: in a plugin the timer may run on another thread than this.
+    startTimer (33);
 }
 
 MainComponent::~MainComponent()
 {
+    menuBar.setModel (nullptr);
+    setApplicationCommandManagerToWatch (nullptr);
+
     // The rawmidi probe runs on a worker thread and uses `midi`, so it has to
     // finish before any member is destroyed. Bounded, so a wedged driver
     // cannot stop the app from quitting.
@@ -203,9 +245,12 @@ MainComponent::~MainComponent()
            && juce::Time::getMillisecondCounter() < deadline)
         juce::Thread::sleep (10);
 
+    settingsWindow = nullptr;
+    audioDevices.removeChangeListener (this);
+
     // Remove the callback before anything the audio thread touches goes away,
     // and detach the sink before the port it points at is closed.
-    if (audioReady) audioDevices.removeAudioCallback (&engine);
+    if (audioReady && host == nullptr) audioDevices.removeAudioCallback (&engine);
     engine.setMidiSink (nullptr);
     midiSink.output.store (nullptr);
     engine.stop();
@@ -224,28 +269,10 @@ void MainComponent::paint (juce::Graphics& g)
 
 void MainComponent::resized()
 {
-    auto area = getLocalBounds().reduced (8);
+    auto area = getLocalBounds();
+    menuBar.setBounds (area.removeFromTop (26));
+    area = area.reduced (8);
 
-    auto toolbar = area.removeFromTop (30);
-    for (auto* b : { &newButton, &openButton, &saveButton, &importButton })
-        b->setBounds (toolbar.removeFromLeft (b == &importButton ? 100 : 66).reduced (2));
-    toolbar.removeFromLeft (12);
-    downloadButton.setBounds (toolbar.removeFromLeft (86).reduced (2));
-    receiveButton.setBounds (toolbar.removeFromLeft (86).reduced (2));
-    sendButton   .setBounds (toolbar.removeFromLeft (66).reduced (2));
-    probeButton  .setBounds (toolbar.removeFromLeft (66).reduced (2));
-
-    toolbar.removeFromLeft (12);
-    playButton .setBounds (toolbar.removeFromLeft (66).reduced (2));
-    loopButton .setBounds (toolbar.removeFromLeft (62).reduced (2));
-    audioButton.setBounds (toolbar.removeFromLeft (74).reduced (2));
-
-    toolbar.removeFromLeft (12);
-    portLabel.setBounds (toolbar.removeFromLeft (86));
-    outputPortBox.setBounds (toolbar.removeFromLeft (180).reduced (2));
-    inputPortBox .setBounds (toolbar.removeFromLeft (180).reduced (2));
-
-    area.removeFromTop (6);
     auto header = area.removeFromTop (28);
     nameLabel  .setBounds (header.removeFromLeft (44));
     nameEditor .setBounds (header.removeFromLeft (170).reduced (2));
@@ -258,6 +285,10 @@ void MainComponent::resized()
     header.removeFromLeft (10);
     slotLabel  .setBounds (header.removeFromLeft (34));
     slotSlider .setBounds (header.removeFromLeft (130).reduced (2));
+    header.removeFromLeft (10);
+    portLabel.setBounds (header.removeFromLeft (86));
+    outputPortBox.setBounds (header.removeFromLeft (header.getWidth() / 2).reduced (2));
+    inputPortBox .setBounds (header.reduced (2));
 
     area.removeFromTop (6);
     statusLabel.setBounds (area.removeFromBottom (22));
@@ -265,10 +296,20 @@ void MainComponent::resized()
     area.removeFromBottom (4);
 
     tabs.setBounds (area);
-    gridViewport.setBounds (gridPage.getLocalBounds());
+    layoutGrid();
+}
 
-    const int steps = editor != nullptr ? editor->stepCount() : 64;
-    grid.setSize (56 + steps * 30 + 8, grid.idealHeight());
+void MainComponent::layoutGrid()
+{
+    auto area = gridPage.getLocalBounds();
+    bankBar.setBounds (area.removeFromTop (PatternBankBar::height));
+    gridViewport.setBounds (area);
+
+    // Two bars always fill the width, so nothing scrolls sideways.
+    const bool scrolls = grid.idealHeight() > gridViewport.getHeight();
+    const int width = gridViewport.getWidth()
+                    - (scrolls ? gridViewport.getScrollBarThickness() : 0);
+    grid.setSize (juce::jmax (PatternGrid::minimumWidth, width), grid.idealHeight());
 }
 
 //==============================================================================
@@ -284,10 +325,154 @@ const dtk::ElkDump* MainComponent::activeDumpConst() const
     return &dumps[(size_t) activeDumpIndex];
 }
 
+MainComponent::EditorSnapshot MainComponent::captureSnapshot() const
+{
+    EditorSnapshot s;
+    s.groove = groove;
+    if (const auto* d = activeDumpConst())
+        if (d->patternKit.has_value())
+        {
+            s.pattern = d->patternKit->toBytes();
+            s.extraSteps = d->patternKit->extraSteps;
+            if (! d->patternKit->second.empty())
+                s.second = d->patternKit->second.front().toBytes();
+        }
+    return s;
+}
+
+void MainComponent::applySnapshot (const EditorSnapshot& s)
+{
+    groove = s.groove;
+
+    auto* d = activeDump();
+    if (d == nullptr || s.pattern.empty()) return;
+
+    try
+    {
+        auto restored = dtk::PatternKit::fromBytes (s.pattern, d->device);
+        if (! s.second.empty())
+        {
+            restored.second.push_back (dtk::PatternKit::fromBytes (s.second, d->device));
+            restored.extraSteps = s.extraSteps;
+        }
+        d->patternKit = std::move (restored);
+        d->refreshContent();
+    }
+    catch (const std::exception& e)
+    {
+        setStatus (juce::String ("could not restore that step: ") + e.what(), true);
+        return;
+    }
+
+    // Undoing must not throw you back to page 1.
+    const int track = grid.getSelectedTrack(), step = grid.getSelectedStep();
+    editor = std::make_unique<dtk::PatternEditor> (*d->patternKit);
+    grid.setEditor (editor.get());
+    grid.setSelection (track, step);
+
+    refreshHeaderFields();
+    refreshInspector();
+    refreshEngine();
+    grid.repaint();
+    dirty = bankDirty = true;
+    refreshBankBar();
+    tellHost();
+}
+
+void MainComponent::loadGrooveSidecar (const juce::File& patternFile)
+{
+    groove = dtk::Groove {};
+    if (patternFile == juce::File()) return;
+
+    const auto path = dtk::Groove::sidecarPathFor (
+        patternFile.getFullPathName().toStdString());
+
+    if (dtk::Groove::loadFrom (path, groove))
+        setStatus ("Loaded groove settings from "
+                   + juce::File (path).getFileName());
+}
+
+void MainComponent::saveGrooveSidecar (const juce::File& patternFile) const
+{
+    if (patternFile == juce::File()) return;
+
+    const auto path = dtk::Groove::sidecarPathFor (
+        patternFile.getFullPathName().toStdString());
+
+    if (groove.isDefault())
+    {
+        // Nothing to say: do not leave an empty file lying beside the pattern.
+        juce::File (path).deleteFile();
+        return;
+    }
+    groove.saveTo (path);
+}
+
+juce::File MainComponent::stepsSidecarFor (const juce::File& patternFile)
+{
+    return patternFile.getSiblingFile (patternFile.getFileName() + ".steps");
+}
+
+juce::String MainComponent::loadStepsSidecar (const juce::File& patternFile,
+                                              std::vector<dtk::ElkDump>& into)
+{
+    const auto file = stepsSidecarFor (patternFile);
+    if (! file.existsAsFile()) return {};
+
+    std::string error;
+    dtk::readSecondHalves (file.loadFileAsString().toStdString(), into, error);
+    return error.empty() ? juce::String()
+                         : file.getFileName() + ": " + juce::String (error)
+                           + ", so some of steps 65-128 are missing.";
+}
+
+juce::String MainComponent::saveStepsSidecar (const juce::File& patternFile) const
+{
+    const auto file = stepsSidecarFor (patternFile);
+    const auto text = dtk::writeSecondHalves (dumps);
+
+    const bool ok = text.empty() ? (! file.exists() || file.deleteFile())
+                                 : file.replaceWithText (juce::String (text));
+    return ok ? juce::String() : "could not write " + file.getFullPathName()
+                                 + " - steps 65-128 are NOT saved.";
+}
+
+void MainComponent::registerUndoSnapshot()
+{
+    if (editor == nullptr) return;
+    history.recordBeforeChange (captureSnapshot());
+}
+
+void MainComponent::undo()
+{
+    if (editor == nullptr) return;
+    if (auto previous = history.undo (captureSnapshot()))
+    {
+        applySnapshot (*previous);
+        setStatus ("Undo.");
+    }
+}
+
+void MainComponent::redo()
+{
+    if (editor == nullptr) return;
+    if (auto next = history.redo (captureSnapshot()))
+    {
+        applySnapshot (*next);
+        setStatus ("Redo.");
+    }
+}
+
+void MainComponent::aboutToEdit()
+{
+    registerUndoSnapshot();
+}
+
 void MainComponent::markDirty()
 {
-    dirty = true;
-    saveButton.setButtonText ("Save *");
+    dirty = bankDirty = true;
+    refreshBankBar();
+    tellHost();
 
     // Every edit restarts the countdown, so a burst of edits sends once.
     if (autoSendArmed) autoSendCountdown = autoSendTicks;
@@ -324,13 +509,16 @@ void MainComponent::loadDumps (std::vector<dtk::ElkDump> newDumps,
     activeDumpIndex = index;
     editor = std::make_unique<dtk::PatternEditor> (*dumps[(size_t) index].patternKit);
     grid.setEditor (editor.get());
-    dirty = false;
-    saveButton.setButtonText ("Save");
+    dirty = bankDirty = bankMatchesFile = false;
+
+    // An undo across a document boundary would be nonsense.
+    history.clear();
 
     refreshHeaderFields();
     refreshInspector();
     refreshEngine();
     resized();
+    refreshBankBar();
 
     const auto v = dumps[(size_t) index].patternKit->pattern.version.value;
     setStatus (sourceName + " loaded - storage version " + juce::String (v)
@@ -341,9 +529,10 @@ void MainComponent::refreshHeaderFields()
 {
     if (editor == nullptr) return;
     nameEditor.setText (editor->name(), juce::dontSendNotification);
-    tempoSlider.setValue (editor->tempo(), juce::dontSendNotification);
+    if (! link.enabled()) tempoSlider.setValue (editor->tempo(), juce::dontSendNotification);
     lengthSlider.setRange (1.0, (double) editor->stepCount(), 1.0);
-    lengthSlider.setValue (editor->length(), juce::dontSendNotification);
+    updateLengthField();
+    grid.refreshPages();
     if (auto* d = activeDump())
         slotSlider.setValue (d->index, juce::dontSendNotification);
 }
@@ -370,6 +559,8 @@ void MainComponent::refreshInspector()
          << "   vel " << opt (step.velocity,
                               "- (default " + juce::String (track.defaultVelocity()) + ")")
          << "   len " << opt (step.length, "-")
+         << "   chance " << juce::String (juce::roundToInt (
+                groove.tracks[(size_t) juce::jlimit (0, 15, t)].probabilityAt (s) * 100.0)) << "%"
          << "   sample " << opt (step.sampleLock, "-")
          << "   sound pool " << opt (step.sampleSlot, "-");
 
@@ -406,23 +597,138 @@ void MainComponent::refreshMidiPorts()
     if (outputs.isEmpty()) outputPortBox.setTextWhenNoChoicesAvailable ("no MIDI outputs");
     if (inputs.isEmpty())  inputPortBox .setTextWhenNoChoicesAvailable ("no MIDI inputs");
 
-    // Pick the Digitakt automatically so the common case needs no setup.
+    // Pick the Digitakt automatically so the common case needs no setup. Not in
+    // a plugin: the DAW, or another instance, may be using the port.
+    if (host != nullptr) return;
     const int o = DigitaktMidi::indexOfDigitakt (outputs);
     const int i = DigitaktMidi::indexOfDigitakt (inputs);
     if (o >= 0) outputPortBox.setSelectedItemIndex (o, juce::sendNotification);
     if (i >= 0) inputPortBox .setSelectedItemIndex (i, juce::sendNotification);
 }
 
+int MainComponent::defaultRepetitions() const
+{
+    // Enough passes for a multirhythm to come full circle, if that is sane.
+    return editor == nullptr ? 1 : juce::jmax (1, groove.passesUntilAligned (editor->length(), 16));
+}
+
+void MainComponent::setLinkEnabled (bool on)
+{
+    engine.stop();
+    link.setEnabled (on, editor != nullptr ? editor->tempo() : 120.0);
+    sound.link = on;
+    updateTempoField();
+    setStatus (on ? "Ableton Link is on. The tempo is shared, and Play waits for the next bar."
+                  : "Ableton Link is off.");
+}
+
+void MainComponent::updateTempoField()
+{
+    const bool on = link.enabled();
+    const auto text = on ? "Link " + juce::String (link.peers()) : juce::String ("Tempo");
+    if (tempoLabel.getText() != text)
+        tempoLabel.setText (text, juce::dontSendNotification);
+
+    if (on != tempoIsLinks)
+    {
+        tempoIsLinks = on;
+        const juce::Colour orange (0xffff7a1a);
+        tempoLabel.setTooltip (on ? "Ableton Link is on, with this many other programs" : "");
+        tempoLabel.setColour (juce::Label::textColourId, on ? orange : textCol.withAlpha (0.7f));
+        tempoSlider.setRange (30.0, 300.0, on ? 0.1 : 0.5);
+        if (! on && editor != nullptr)
+            tempoSlider.setValue (editor->tempo(), juce::dontSendNotification);
+    }
+    auto* focused = juce::Component::getCurrentlyFocusedComponent();
+    if (on && ! tempoSlider.isMouseButtonDown (true)
+        && ! (dynamic_cast<juce::TextEditor*> (focused) != nullptr && tempoSlider.isParentOf (focused)))
+        tempoSlider.setValue (link.tempo(), juce::dontSendNotification);
+}
+
+void MainComponent::updateLengthField()
+{
+    if (editor == nullptr) return;
+
+    // A number being typed keeps the target it was started with. Shift is
+    // held to click into the field; it need not be held while typing.
+    auto* focused = juce::Component::getCurrentlyFocusedComponent();
+    if (dynamic_cast<juce::TextEditor*> (focused) != nullptr && lengthSlider.isParentOf (focused))
+        return;
+
+    const int track = grid.getSelectedTrack();
+    lengthIsForTrack = juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown()
+                    && juce::Process::isForegroundProcess();
+
+    const int value = lengthIsForTrack ? groove.trackLength (track, editor->length())
+                                       : editor->length();
+    const auto text = lengthIsForTrack ? juce::String (dtk::trackLabel (track)) + " len"
+                                       : juce::String ("Length");
+
+    if ((int) lengthSlider.getValue() != value)
+        lengthSlider.setValue (value, juce::dontSendNotification);
+
+    if (lengthLabel.getText() != text)
+    {
+        const juce::Colour orange (0xffff7a1a);
+        lengthLabel.setText (text, juce::dontSendNotification);
+        lengthLabel.setColour (juce::Label::textColourId,
+                               lengthIsForTrack ? orange : textCol.withAlpha (0.7f));
+        lengthSlider.setColour (juce::Slider::textBoxTextColourId,
+                                lengthIsForTrack ? orange : textCol);
+    }
+}
+
+void MainComponent::setLengthFromField (int steps)
+{
+    if (editor == nullptr) return;
+    registerUndoSnapshot();
+
+    if (lengthIsForTrack)
+    {
+        const int track = grid.getSelectedTrack();
+        const auto name = juce::String (dtk::trackLabel (track));
+
+        // The pattern's own length means "follow the pattern" again, which is
+        // also the way back.
+        const bool follows = steps == editor->length();
+        groove.tracks[(size_t) juce::jlimit (0, 15, track)].length = follows ? 0 : steps;
+
+        juce::String note = follows ? name + " follows the pattern again."
+                                    : name + " loops every " + juce::String (steps) + " steps.";
+        if (groove.anyTrackLengths())
+        {
+            const int passes = groove.passesUntilAligned (editor->length());
+            note << (passes > 0 ? " All tracks meet again after " + juce::String (passes)
+                                      + (passes == 1 ? " pass" : " passes") + " of the pattern."
+                                : juce::String (" The tracks practically never line up again."));
+        }
+        setStatus (note);
+    }
+    else
+        editor->setLength (steps);
+
+    markDirty();
+    refreshEngine();
+    grid.refreshPages();
+    grid.repaint();
+}
+
 void MainComponent::timerCallback()
 {
+    updateLengthField();
+    updateTempoField();
+    updateWindowTitle();
+
+    // Link can start the pattern from elsewhere.
     if (engine.isPlaying())
     {
-        grid.setPlayhead (engine.currentStep());
+        showingPlayhead = true;
+        grid.setPlayhead (engine.currentStep(), engine.stepsSinceStart());
     }
-    else if (playButton.getButtonText() == "Stop")
+    else if (showingPlayhead)
     {
         // The engine stopped on its own at the end of a non-looping pass.
-        playButton.setButtonText ("Play");
+        showingPlayhead = false;
         grid.setPlayhead (-1);
     }
 
@@ -431,10 +737,15 @@ void MainComponent::timerCallback()
     if (rack.takeNeedsReprepare())
         rack.reprepareChangedSlots();
 
+    // The audio thread flags a completed pass; the chain advances here, on
+    // the message thread, where it is safe to touch the dumps.
+    if (engine.takeWrapped())
+        handlePatternWrapped();
+
     if (autoSendArmed && autoSendCountdown > 0 && --autoSendCountdown == 0)
         autoSendNow();
 
-    if (--portScanCountdown <= 0)
+    if (--portScanCountdown <= 0 && (host == nullptr || isShowing()))
     {
         portScanCountdown = portScanTicks;
         refreshMidiPorts();
@@ -448,13 +759,16 @@ void MainComponent::patternEdited()
 {
     markDirty();
     refreshHeaderFields();
+    refreshInspector();
     refreshEngine();
 }
 
 void MainComponent::refreshEngine()
 {
     if (editor == nullptr) return;
-    engine.updateFromPattern (editor->patternKit());
+    if (switchAtLoop) engine.queuePattern (editor->patternKit(), groove);
+    else              engine.updateFromPattern (editor->patternKit(), groove);
+    arrangePanel.refresh();
 
     // Show which pool slots this pattern actually reaches for.
     std::vector<int> used;
@@ -464,7 +778,7 @@ void MainComponent::refreshEngine()
         const int s = pk.kit.sounds[(size_t) t].sampleSlot;
         if (s > 0) used.push_back (s);
         for (int i = 0; i < editor->stepCount(); ++i)
-            if (const auto lock = dtk::SampleLockLane::get (pk, t, i))
+            if (const auto lock = pk.sampleLockAt (t, i))
                 used.push_back (*lock);
     }
     std::sort (used.begin(), used.end());
@@ -474,21 +788,124 @@ void MainComponent::refreshEngine()
     // MIDI tracks 9-16 map onto instrument slots 0-7.
     std::vector<int> midiUsed;
     for (int t = 8; t < (int) pk.pattern.tracks.size() && t < 16; ++t)
-        if (pk.pattern.tracks[(size_t) t].anyTrigs())
+        if (pk.anyTrigsOn (t))
             midiUsed.push_back (t - 8);
     instrumentsPanel.setTracksInUse (midiUsed);
+}
+
+int MainComponent::detectedModelId()
+{
+    // What the editor last saw on the wire, if anything. The instrument does
+    // not answer while it waits in OS UPGRADE mode, so this is a memory of a
+    // normal connection, never a live check.
+    if (auto* dump = activeDumpConst())
+        return dtk::dumpCode (dump->device);
+    return -1;
+}
+
+bool MainComponent::instrumentBusy()
+{
+    // Anything that would put traffic on the same port while an OS is going
+    // down it. Receiving and the auto-send debounce both qualify.
+    return midi.isReceiving() || autoSendArmed || rawProbeRunning.load();
+}
+
+bool MainComponent::audioRunning()
+{
+    return host != nullptr || (audioReady && audioDevices.getCurrentAudioDevice() != nullptr);
+}
+
+bool MainComponent::audioInputAvailable()
+{
+    if (host != nullptr || ! audioRunning()) return false;
+    auto* d = audioDevices.getCurrentAudioDevice();
+    return d != nullptr && d->getActiveInputChannels().countNumberOfSetBits() > 0;
+}
+
+void MainComponent::recordingStateChanged()
+{
+    // The tap is attached only while something needs it, so an idle editor
+    // does not pay for the bus collection on every block.
+    engine.setAudioTap (recorder.needsTap() ? &recorder : nullptr);
+    recordPanel.refresh();
+}
+
+juce::File MainComponent::recordingFolder()
+{
+    if (currentFile.existsAsFile()) return currentFile.getParentDirectory();
+    return juce::File::getSpecialLocation (juce::File::userHomeDirectory);
 }
 
 void MainComponent::poolChanged()
 {
     refreshEngine();
     grid.repaint();
+    tellHost();
+
+    // The phrase lanes choose from the pool, so a slot that was just filled
+    // has to appear in their menus - otherwise the only choice is "(no loop)"
+    // and the tab looks broken.
+    arrangePanel.refresh();
+    recordPanel.refresh();
 }
 
 void MainComponent::instrumentsChanged()
 {
     refreshEngine();
     grid.repaint();
+    tellHost();
+}
+
+juce::StringArray MainComponent::patternNames()
+{
+    juce::StringArray names;
+    for (size_t i = 0; i < dumps.size(); ++i)
+    {
+        if (! dumps[i].patternKit.has_value()) continue;
+        const auto name = juce::String (dumps[i].patternKit->name()).trim();
+        names.add ("slot " + juce::String (dumps[i].index)
+                   + (name.isEmpty() ? "" : "  " + name));
+    }
+    return names;
+}
+
+void MainComponent::chainChanged()
+{
+    tellHost();
+    arrangePanel.refresh();
+    if (chain.enabled && ! chain.empty())
+        setStatus ("Chain armed: " + juce::String ((int) chain.size())
+                   + " entries, switching at each loop point.");
+}
+
+void MainComponent::phraseChanged()
+{
+    markDirty();
+    refreshEngine();
+}
+
+void MainComponent::queuePatternForChain (int patternIndex)
+{
+    if (patternIndex < 0 || patternIndex >= (int) dumps.size()) return;
+    if (! dumps[(size_t) patternIndex].patternKit.has_value()) return;
+
+    engine.queuePattern (*dumps[(size_t) patternIndex].patternKit, groove);
+}
+
+void MainComponent::handlePatternWrapped()
+{
+    if (! chain.enabled || chain.empty()) return;
+
+    const int next = chain.advance();
+    if (next < 0) return;
+
+    queuePatternForChain (next);
+    arrangePanel.refresh();
+
+    // The instrument follows the chain too, if the user asked for that.
+    if (remotePanel.followEnabled())
+        if (next < (int) dumps.size())
+            sendProgramChange (dumps[(size_t) next].index + 1);
 }
 
 void MainComponent::externalMidiChanged (bool enabled, int baseChannel)
@@ -499,7 +916,7 @@ void MainComponent::externalMidiChanged (bool enabled, int baseChannel)
 
     if (! midi.inputOpen())
     {
-        setStatus ("Choose a MIDI input port in the toolbar - without one there "
+        setStatus ("Choose a MIDI input port at the top of the window - without one there "
                    "is nothing for the Digitakt to play the instruments with.", true);
         return;
     }
@@ -512,11 +929,13 @@ void MainComponent::externalMidiChanged (bool enabled, int baseChannel)
 void MainComponent::pluginAudioChanged (bool enabled)
 {
     engine.setPluginAudioEnabled (enabled);
+    showAudioSwitches();
 }
 
 void MainComponent::sampleAudioChanged (bool enabled)
 {
     engine.setLocalAudioEnabled (enabled);
+    showAudioSwitches();
 }
 
 void MainComponent::liveMidiReceived (const juce::MidiMessage& m)
@@ -540,6 +959,7 @@ void MainComponent::remoteConfigChanged (SequencerEngine::RemoteConfig c)
 void MainComponent::localAudioChanged (bool enabled)
 {
     engine.setLocalAudioEnabled (enabled);
+    showAudioSwitches();
 }
 
 void MainComponent::autoSendChanged (bool enabled)
@@ -565,7 +985,9 @@ void MainComponent::autoSendNow()
     juce::String error, via;
     if (midi.send (*d, error, &via))
         setStatus ("Auto-sent to slot " + juce::String (d->index) + " via " + via
-                   + " - the Digitakt must be at WAITING DATA to accept it.");
+                   + " - the Digitakt must be at WAITING DATA to accept it."
+                   + (d->patternKit.has_value() && d->patternKit->isLong()
+                        ? " Steps 1-64 only: use Send for 65-128." : ""));
     else
         setStatus ("Auto-send failed: " + error, true);
 }
@@ -607,13 +1029,23 @@ void MainComponent::togglePlay()
             + (audioStartupError.isEmpty() ? juce::String ("No device was found.")
                                            : audioStartupError)
             + "\n\nEverything else - editing, MIDI import, and talking to the "
-              "Digitakt - works without it. Open Audio... to choose a device.");
+              "Digitakt - works without it. Open File > Settings to choose a device.");
+        return;
+    }
+    if (link.enabled())
+    {
+        const bool on = ! engine.isPlaying();
+        if (on) refreshEngine();
+        link.requestPlay (on);
+        if (! on)                   setStatus ("Stopped.");
+        else if (link.peers() > 0)  setStatus ("Starts with the next bar of the Link session.");
+        else                        setStatus ("Playing. No other Link program is on the network yet.");
         return;
     }
     if (engine.isPlaying())
     {
         engine.stop();
-        playButton.setButtonText ("Play");
+        showingPlayhead = false;
         grid.setPlayhead (-1);
         return;
     }
@@ -628,32 +1060,161 @@ void MainComponent::togglePlay()
         setStatus ("Playing at " + juce::String (editor->tempo(), 1) + " BPM.");
 
     engine.start();
-    playButton.setButtonText ("Stop");
+    showingPlayhead = true;
 }
 
-void MainComponent::showAudioSettings()
+void MainComponent::showAudioSwitches()
 {
-    auto selector = std::make_unique<juce::AudioDeviceSelectorComponent> (
-        audioDevices, 0, 0, 1, 2, false, false, true, false);
-    selector->setSize (500, 320);
+    // Three places show these; the engine is the one that counts.
+    instrumentsPanel.setAudioSwitches (engine.localAudioEnabled(), engine.pluginAudioEnabled());
+    remotePanel.setLocalAudio (engine.localAudioEnabled());
+}
 
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned (selector.release());
-    options.dialogTitle = "Audio output";
-    options.dialogBackgroundColour = panelBg;
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.launchAsync();
+//==============================================================================
+void MainComponent::showSettings()
+{
+    if (settingsWindow != nullptr) { settingsWindow->toFront (true); return; }
 
-    if (! audioReady && audioDevices.getCurrentAudioDevice() != nullptr)
+    // Not modal, so a pattern can keep playing while the sound is adjusted.
+    struct Window : juce::DocumentWindow
     {
-        audioDevices.addAudioCallback (&engine);
-        audioReady = true;
-        audioStartupError.clear();
-        setStatus ("Audio output ready - press Play.");
+        Window (MainComponent& o)
+            : DocumentWindow ("Settings", panelBg, DocumentWindow::closeButton), owner (o) {}
+        void closeButtonPressed() override
+        {
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (&owner)]
+                { if (safe != nullptr) safe->settingsWindow = nullptr; });
+        }
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            if (key != juce::KeyPress::escapeKey) return DocumentWindow::keyPressed (key);
+            closeButtonPressed();
+            return true;
+        }
+        MainComponent& owner;
+        juce::TooltipWindow tips { this, 500 };
+    };
+
+    auto panel = std::make_unique<SettingsPanel> (audioDevices, engine, sound,
+                                                  static_cast<SettingsPanel::Listener&> (*this),
+                                                  host != nullptr);
+    panel->setSize (540, 600);          // finds its own height
+
+    auto view = std::make_unique<juce::Viewport>();
+    const int height = juce::jmin (panel->getHeight(), 700);
+    view->setScrollBarsShown (true, false);
+    view->setSize (panel->getWidth() + view->getScrollBarThickness(), height);
+    view->setViewedComponent (panel.release(), true);
+
+    settingsWindow = std::make_unique<Window> (*this);
+    settingsWindow->setUsingNativeTitleBar (true);
+    settingsWindow->setContentOwned (view.release(), true);
+    settingsWindow->setResizable (false, false);
+    settingsWindow->addKeyListener (shortcutListener());
+    settingsWindow->centreAroundComponent (this, settingsWindow->getWidth(),
+                                           settingsWindow->getHeight());
+    settingsWindow->setVisible (true);
+}
+
+void MainComponent::soundSettingsChanged()
+{
+    if (host != nullptr)
+    {
+        // The volume belongs to this instance and goes into the DAW's project.
+        // The export format is everyone's; the rest of the file stays as it is.
+        std::unique_ptr<juce::XmlElement> device;
+        auto shared = SoundSettings::load (SoundSettings::file(), device);
+        shared.exportRate = sound.exportRate;
+        shared.wavBits = sound.wavBits;
+        shared.save (SoundSettings::file(), std::move (device));
+        tellHost();
+        return;
     }
+
+    std::unique_ptr<juce::XmlElement> device;
+    if (! defaultSetup.has_value() || audioDevices.getAudioDeviceSetup() != *defaultSetup)
+    {
+        defaultSetup.reset();
+        device = audioDevices.createStateXml();
+    }
+    if (! sound.save (SoundSettings::file(), std::move (device)))
+        setStatus ("Could not save the settings to "
+                   + SoundSettings::file().getFullPathName(), true);
+}
+
+void MainComponent::attachEngineToDevice()
+{
+    if (audioReady || audioDevices.getCurrentAudioDevice() == nullptr) return;
+    audioDevices.addAudioCallback (&engine);
+    audioReady = true;
+    audioStartupError.clear();
+    setStatus ("Audio output ready - F5 plays the pattern.");
+}
+
+void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    // Another device, rate or buffer, chosen on the settings page.
+    attachEngineToDevice();
     refreshAudioOutputName();
+    if (auto* d = audioDevices.getCurrentAudioDevice())
+        DTK_LOG ("audio", "now " + d->getName()
+                 + "  rate=" + juce::String (d->getCurrentSampleRate(), 0)
+                 + " block=" + juce::String (d->getCurrentBufferSizeSamples()));
+    if (settingsWindow != nullptr) soundSettingsChanged();
+}
+
+void MainComponent::lookForDevices()
+{
+    // An open device would be reported as busy and drop out of its own list,
+    // so it is closed for the search.
+    audioDevices.closeAudioDevice();
+    for (auto* type : audioDevices.getAvailableDeviceTypes()) type->scanForDevices();
+    audioDevices.restartLastAudioDevice();
+    if (audioDevices.getCurrentAudioDevice() == nullptr)
+        audioDevices.initialise (2, 2, nullptr, true);
+    audioDevices.sendChangeMessage();
+}
+
+void MainComponent::restoreSoundDefaults()
+{
+    sound = {};
+    sound.link = link.enabled();                 // switched in the Tools menu
+    sound.linkStartStop = link.startStopSync();
+    engine.setGain (sound.gain);
+    engine.setLocalAudioEnabled (true);
+    engine.setPluginAudioEnabled (true);
+    showAudioSwitches();
+    if (host != nullptr) { soundSettingsChanged(); return; }
+
+    if (audioDevices.initialise (2, 2, nullptr, true).isNotEmpty())
+        audioDevices.initialise (0, 2, nullptr, true);
+    preferDigitaktRate();
+    // JUCE goes on reporting the last device someone picked, so what the
+    // defaults came to is noted here and not saved as a choice.
+    defaultSetup = audioDevices.getAudioDeviceSetup();
+    soundSettingsChanged();
+}
+
+void MainComponent::preferDigitaktRate()
+{
+    // Left alone, a device opens at 44100 Hz and every sample is converted.
+    auto* d = audioDevices.getCurrentAudioDevice();
+    if (d == nullptr || juce::roundToInt (d->getCurrentSampleRate()) == 48000
+        || ! d->getAvailableSampleRates().contains (48000.0))
+        return;
+    auto setup = audioDevices.getAudioDeviceSetup();
+    const auto before = setup;
+    setup.sampleRate = 48000.0;
+    if (audioDevices.setAudioDeviceSetup (setup, false).isNotEmpty())
+        audioDevices.setAudioDeviceSetup (before, false);
+}
+
+double MainComponent::audioSampleRate()
+{
+    if (host != nullptr) return engine.currentSampleRate();
+    auto* d = audioDevices.getCurrentAudioDevice();
+    const double rate = d != nullptr ? d->getCurrentSampleRate() : 0.0;
+    return rate > 0.0 ? rate : 48000.0;
 }
 
 void MainComponent::openRawPortInBackground()
@@ -691,6 +1252,7 @@ void MainComponent::openRawPortInBackground()
 
 void MainComponent::refreshAudioOutputName()
 {
+    if (host != nullptr) { instrumentsPanel.setAudioOutputName ("the DAW"); return; }
     auto* device = audioDevices.getCurrentAudioDevice();
     instrumentsPanel.setAudioOutputName (device != nullptr ? device->getName()
                                                            : juce::String());
@@ -704,8 +1266,9 @@ void MainComponent::newPattern()
         try
         {
             auto pk = dtk::blankPatternKit (deviceStorageVersion);
-            std::vector<dtk::ElkDump> d { dtk::makePatternKitDump (pk, 0) };
+            std::vector<dtk::ElkDump> d { dtk::makePatternKitDump (pk, bankNumber - 1) };
             currentFile = juce::File();
+            groove = dtk::Groove {};
             loadDumps (std::move (d), "New pattern");
         }
         catch (const std::exception& e)
@@ -713,6 +1276,225 @@ void MainComponent::newPattern()
             setStatus (juce::String ("could not create a blank pattern: ") + e.what(), true);
         }
     });
+}
+
+//== patterns 01-99 ============================================================
+juce::File MainComponent::bankFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+               .getChildFile ("Digitakt Patterns");
+}
+
+juce::File MainComponent::bankFile (int number)
+{
+    return bankFolder().getChildFile ("pattern-" + PatternBankBar::twoDigits (number) + ".json");
+}
+
+void MainComponent::refreshBankBar()
+{
+    const bool stored = bankFile (bankNumber).existsAsFile();
+    juce::String text;
+    if (stored && ! bankMatchesFile)
+        text = "A different pattern is saved as " + PatternBankBar::twoDigits (bankNumber);
+    else if (stored)
+        text = bankDirty ? "Changed since it was saved" : "Saved";
+    else
+        text = bankDirty ? "Not saved yet" : "Empty";
+
+    bankBar.show (bankNumber, stored, bankDirty, text);
+}
+
+void MainComponent::selectBankPattern (int number)
+{
+    if (number == bankNumber) return;
+
+    if (activeDump() != nullptr)
+    {
+        auto& p = parked[bankNumber];
+        p.groove      = groove;
+        p.currentFile = currentFile;
+        p.dirty       = dirty;
+        p.bankDirty   = bankDirty;
+        p.fromBank    = bankMatchesFile;
+        editor.reset();                 // it points into the dumps about to move
+        grid.setEditor (nullptr);
+        p.dumps       = std::move (dumps);
+        dumps.clear();
+        activeDumpIndex = -1;
+    }
+    openBankPattern (number);
+}
+
+/** Shows a number: the copy parked in memory, else its file, else a blank. */
+void MainComponent::openBankPattern (int number)
+{
+    bankNumber = number;
+    const auto label = "Pattern " + PatternBankBar::twoDigits (number);
+
+    // While playing, the new pattern comes in when the current one ends.
+    const juce::ScopedValueSetter<bool> atLoop (switchAtLoop, engine.isPlaying());
+
+    if (auto it = parked.find (number); it != parked.end())
+    {
+        auto entry = std::move (it->second);
+        parked.erase (it);
+        groove = entry.groove;
+        currentFile = entry.currentFile;
+        loadDumps (std::move (entry.dumps), label);
+        dirty = entry.dirty;
+        bankDirty = entry.bankDirty;
+        bankMatchesFile = entry.fromBank;
+        refreshBankBar();
+        setStatus (label + (bankDirty ? " - with your unsaved changes." : "."));
+        return;
+    }
+
+    juce::String problem;
+    const auto file = bankFile (number);
+
+    if (file.existsAsFile())
+    {
+        auto loaded = patternjson::read (file.loadFileAsString());
+        if (loaded.kit.has_value())
+        {
+            auto notes = loaded.notes;
+            notes.addArray (restoreSurroundings (loaded));
+
+            groove = loaded.groove;
+            currentFile = juce::File();
+            const auto device = loaded.kit->pattern.version.device;
+            loadDumps ({ dtk::makePatternKitDump (*loaded.kit, loaded.slot, device) }, label);
+            bankMatchesFile = true;
+            refreshBankBar();
+            setStatus (notes.isEmpty() ? "Loaded " + file.getFileName() + "."
+                                       : label + ": " + notes.joinIntoString ("; ") + ".",
+                       ! notes.isEmpty());
+            return;
+        }
+        problem = "Could not load " + file.getFileName() + " - " + loaded.error
+                + ". The file is untouched.";
+    }
+
+    try
+    {
+        groove = dtk::Groove {};
+        currentFile = juce::File();
+        loadDumps ({ dtk::makePatternKitDump (dtk::blankPatternKit (deviceStorageVersion),
+                                              number - 1) }, label);
+        setStatus (problem.isNotEmpty() ? problem : label + " is empty.", problem.isNotEmpty());
+    }
+    catch (const std::exception& e)
+    {
+        setStatus (juce::String ("could not create a blank pattern: ") + e.what(), true);
+    }
+}
+
+/** A pattern only refers to its samples and instruments. Samples are fetched
+    back into empty pool slots; nothing already loaded is ever replaced. */
+juce::StringArray MainComponent::restoreSurroundings (const patternjson::Loaded& loaded)
+{
+    juce::StringArray notes, missing;
+    bool poolTouched = false;
+
+    for (const auto& [slot, ref] : loaded.samples)
+    {
+        if (! SamplePool::isUsableSlot (slot) || ref.name.isEmpty()) continue;
+
+        if (pool.slot (slot).empty())
+        {
+            juce::String error;
+            if (juce::File::isAbsolutePath (ref.file)
+                && pool.loadFromFile (slot, juce::File (ref.file), error))
+                poolTouched = true;
+            else
+                missing.add (juce::String (slot) + " (" + ref.name + ")");
+        }
+        else if (pool.slot (slot).name != ref.name)
+            notes.add ("slot " + juce::String (slot) + " holds " + pool.slot (slot).name
+                       + ", not " + ref.name);
+    }
+    if (! missing.isEmpty())
+        notes.add ("samples to load again: " + missing.joinIntoString (", "));
+
+    for (int i = 0; i < PluginRack::numSlots; ++i)
+        if (loaded.instruments[i].isNotEmpty()
+            && (! rack.slotLoaded (i) || rack.slotName (i) != loaded.instruments[i]))
+            notes.add ("M" + juce::String (i + 1) + " needs " + loaded.instruments[i]
+                       + " (Instruments tab)");
+
+    if (poolTouched) { poolPanel.refresh(); recordPanel.refresh(); }
+    return notes;
+}
+
+void MainComponent::saveBankPattern()
+{
+    if (editor == nullptr) return;
+
+    // The number may already hold something this pattern did not come from -
+    // after opening a .syx here, say. That is the one case worth asking about.
+    if (bankFile (bankNumber).existsAsFile() && ! bankMatchesFile)
+    {
+        juce::AlertWindow::showOkCancelBox (
+            juce::MessageBoxIconType::WarningIcon,
+            "Replace pattern " + PatternBankBar::twoDigits (bankNumber) + "?",
+            "A different pattern is saved under this number. Saving replaces it.",
+            "Replace", "Cancel", nullptr,
+            juce::ModalCallbackFunction::create ([this, n = bankNumber] (int result)
+            {
+                if (result != 0 && n == bankNumber) writeBankPattern();
+            }));
+        return;
+    }
+    writeBankPattern();
+}
+
+void MainComponent::writeBankPattern()
+{
+    const auto file = bankFile (bankNumber);
+    const auto made = bankFolder().createDirectory();
+    if (made.failed())
+    {
+        setStatus ("could not create " + bankFolder().getFullPathName() + ": "
+                   + made.getErrorMessage(), true);
+        return;
+    }
+
+    patternjson::Context context;
+    context.number = bankNumber;
+    if (const auto* d = activeDumpConst()) context.slot = d->index;
+    context.sample = [this] (int slot) -> patternjson::SampleRef
+    {
+        if (! SamplePool::isUsableSlot (slot) || pool.slot (slot).empty()) return {};
+        const auto& s = pool.slot (slot);
+        return { s.name, s.source == juce::File() ? juce::String() : s.source.getFullPathName() };
+    };
+    context.instrument = [this] (int i)
+        { return rack.slotLoaded (i) ? rack.slotName (i) : juce::String(); };
+
+    // replaceWithText goes through a temporary file, so a failed write leaves
+    // the previous version in place.
+    if (! file.replaceWithText (patternjson::write (editor->patternKit(), groove, context),
+                                false, false, "\n"))
+    {
+        setStatus ("could not write " + file.getFullPathName(), true);
+        return;
+    }
+
+    bankDirty = false;
+    bankMatchesFile = true;
+    refreshBankBar();
+    setStatus ("Saved " + file.getFullPathName());
+}
+
+juce::StringArray MainComponent::unsavedPatterns() const
+{
+    std::map<int, bool> all;
+    for (const auto& [n, p] : parked) all[n] = unsaved (p.dirty, p.bankDirty, p.dumps.size());
+    all[bankNumber] = hasUnsavedChanges();
+
+    juce::StringArray numbers;
+    for (const auto& [n, is] : all) if (is) numbers.add (PatternBankBar::twoDigits (n));
+    return numbers;
 }
 
 void MainComponent::openFile()
@@ -745,7 +1527,10 @@ bool MainComponent::loadFile (const juce::File& file)
     {
         auto parsed = dtk::parseSysExFile (dtk::Bytes (p, p + mb.getSize()));
         currentFile = file;
+        loadGrooveSidecar (file);      // before loadDumps, which pushes to the engine
+        const auto problem = loadStepsSidecar (file, parsed);
         loadDumps (std::move (parsed), file.getFileName());
+        if (problem.isNotEmpty()) setStatus (problem, true);
         return true;
     }
     catch (const std::exception& e)
@@ -766,10 +1551,19 @@ void MainComponent::saveFile (bool saveAs)
         if (file.replaceWithData (bytes.data(), bytes.size()))
         {
             currentFile = file;
+            saveGrooveSidecar (file);
+
+            // Half a save is not a save: stay dirty if the rest did not land.
+            const auto problem = saveStepsSidecar (file);
+            if (problem.isNotEmpty()) { setStatus (problem, true); return; }
+
             dirty = false;
-            saveButton.setButtonText ("Save");
-            setStatus ("wrote " + file.getFileName() + " ("
-                       + juce::String ((int) bytes.size()) + " bytes)");
+            juce::String note = "wrote " + file.getFileName() + " ("
+                              + juce::String ((int) bytes.size()) + " bytes)";
+            if (stepsSidecarFor (file).existsAsFile())
+                note << " and " << stepsSidecarFor (file).getFileName()
+                     << " - keep the two together, it holds steps 65-128";
+            setStatus (note);
         }
         else
         {
@@ -832,9 +1626,15 @@ void MainComponent::sendToDevice()
         return;
     }
 
+    const bool twoParts = editor->patternKit().isLong();
+
     juce::AlertWindow::showOkCancelBox (
-        juce::MessageBoxIconType::QuestionIcon, "Send to Digitakt",
-        "On the Digitakt:\n\n"
+        juce::MessageBoxIconType::QuestionIcon,
+        twoParts ? "Send steps 1-64 to Digitakt" : "Send to Digitakt",
+        juce::String (twoParts
+            ? "A Digitakt pattern holds 64 steps, so this one goes over as two "
+              "patterns: steps 1-64 now, then 65-128 into the next slot.\n\n" : "")
+        + "On the Digitakt:\n\n"
         "  1. SETTINGS > SYSTEM > USB CONFIG = USB MIDI (not Overbridge)\n"
         "  2. SETTINGS > MIDI CONFIG > PORT CONFIG > INPUT FROM = MIDI+USB\n"
         "     This one is saved per project and a new project defaults to\n"
@@ -845,22 +1645,70 @@ void MainComponent::sendToDevice()
         "Send", "Cancel", nullptr,
         juce::ModalCallbackFunction::create ([this] (int result)
         {
-            if (result == 0) return;
+            if (result != 0) sendFirstHalf();
+        }));
+}
 
-            if (auto* d = activeDump())
+void MainComponent::sendFirstHalf()
+{
+    auto* d = activeDump();
+    if (d == nullptr) return;
+
+    d->refreshContent();
+    juce::String error, via;
+    if (! midi.send (*d, error, &via)) { setStatus ("send failed: " + error, true); return; }
+
+    setStatus (juce::String ((int) d->toBytes().size())
+               + " bytes sent to slot " + juce::String (d->index)
+               + " via " + via
+               + " - the Digitakt should have shown WRITING DATA. "
+                 "If it still says WAITING DATA, check MIDI CONFIG "
+                 "> PORT CONFIG > INPUT FROM includes USB.");
+
+    if (groove.anyTrackLengths())
+        setStatus (statusLabel.getText() + " Track lengths are not in the upload: set them "
+                   "on the Digitakt with FUNC+PAGE, then FUNC+YES.");
+
+    if (d->patternKit.has_value() && d->patternKit->isLong()) offerSecondHalf();
+}
+
+/** The second half is never sent on the back of the first: it overwrites
+    another slot, so the user picks that slot on the instrument first. */
+void MainComponent::offerSecondHalf()
+{
+    const auto* d = activeDumpConst();
+    if (d == nullptr || ! d->patternKit.has_value()) return;
+
+    // Built now, so later edits cannot make the halves disagree.
+    const auto half = dtk::makePatternKitDump (d->patternKit->secondHalfForDevice(),
+                                               juce::jmin (127, d->index + 1), d->device);
+
+    juce::AlertWindow::showOkCancelBox (
+        juce::MessageBoxIconType::QuestionIcon, "Now send steps 65-128",
+        "On the Digitakt:\n\n"
+        "  1. Wait until steps 1-64 have been written.\n"
+        "  2. SYSEX RECEIVE > PATTERN again, and choose the NEXT slot.\n"
+        "     Whatever is in that slot will be overwritten.\n"
+        "  3. Check the screen reads WAITING DATA.\n\n"
+        "To play all of it, chain the two slots: hold [PTN], press and keep\n"
+        "holding the first pattern's [TRIG] key, then press the second's.\n"
+        "If the first one switches early, set its change length (CHG) to 64.",
+        "Send", "Skip", nullptr,
+        juce::ModalCallbackFunction::create ([this, half] (int result)
+        {
+            if (result == 0)
             {
-                d->refreshContent();
-                juce::String error, via;
-                if (midi.send (*d, error, &via))
-                    setStatus (juce::String ((int) d->toBytes().size())
-                               + " bytes sent to slot " + juce::String (d->index)
-                               + " via " + via
-                               + " - the Digitakt should have shown WRITING DATA. "
-                                 "If it still says WAITING DATA, check MIDI CONFIG "
-                                 "> PORT CONFIG > INPUT FROM includes USB.");
-                else
-                    setStatus ("send failed: " + error, true);
+                setStatus ("Only steps 1-64 were sent.");
+                return;
             }
+            juce::String error, via;
+            if (midi.send (half, error, &via))
+                setStatus ("Steps 65-128 sent via " + via + ". Chain the two "
+                           "slots on the Digitakt to play all "
+                           + juce::String (editor != nullptr ? editor->length() : 128)
+                           + " steps.");
+            else
+                setStatus ("sending steps 65-128 failed: " + error, true);
         }));
 }
 
@@ -869,7 +1717,6 @@ void MainComponent::toggleReceive()
     if (midi.isReceiving())
     {
         midi.endReceive();
-        receiveButton.setButtonText ("Receive");
 
         const auto data = midi.capturedBytes();
         if (data.empty()) { setStatus ("nothing received", true); return; }
@@ -893,10 +1740,450 @@ void MainComponent::toggleReceive()
     withDiscardConfirmation ([this]
     {
         midi.beginReceive();
-        receiveButton.setButtonText ("Stop");
         setStatus ("listening - on the Digitakt: SETTINGS > SYSEX DUMP > SYSEX SEND "
-                   "> PATTERN > YES, then press Stop");
+                   "> PATTERN > YES, then Tools > Stop Receiving and Load (Ctrl+R)");
     });
+}
+
+void MainComponent::exportWav()
+{
+    if (editor == nullptr) { setStatus ("Nothing to export.", true); return; }
+
+    auto* content = new juce::AlertWindow (
+        "Export WAV",
+        "Renders the pattern offline using the same groove and probability as "
+        "playback.\n\n"
+        "Tail lets the audio ring out past the end. Loop folds that ring-out "
+        "back over the start, so the file loops seamlessly - which is what you "
+        "want before uploading it to the +Drive to resample.",
+        juce::MessageBoxIconType::QuestionIcon);
+
+    content->addComboBox ("mode", { "Tail - let it ring out",
+                                    "Loop - seamless" }, "Mode");
+    content->addTextEditor ("reps", juce::String (defaultRepetitions()), "Repetitions:");
+    content->addButton ("Export", 1);
+    content->addButton ("Cancel", 0);
+
+    content->enterModalState (true, juce::ModalCallbackFunction::create (
+        [this, content] (int result)
+        {
+            const bool loop = content->getComboBoxComponent ("mode")
+                                     ->getSelectedItemIndex() == 1;
+            const int reps = juce::jlimit (1, 64,
+                content->getTextEditorContents ("reps").getIntValue());
+            std::unique_ptr<juce::AlertWindow> owner (content);
+            if (result == 0) return;
+
+            chooser = std::make_unique<juce::FileChooser> (
+                "Save the rendered pattern", juce::File(), "*.wav");
+
+            chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                | juce::FileBrowserComponent::warnAboutOverwriting,
+                [this, loop, reps] (const juce::FileChooser& fc)
+                {
+                    const auto file = fc.getResult();
+                    if (file == juce::File() || editor == nullptr) return;
+                    renderToFile (file, loop, reps);
+                });
+        }), false);
+}
+
+void MainComponent::renderToFile (const juce::File& file, bool loop, int reps)
+{
+    dtk::RenderOptions opts;
+    opts.sampleRate = SamplePool::rate;
+    opts.repetitions = reps;
+    opts.mode = loop ? dtk::RenderOptions::Mode::loop
+                     : dtk::RenderOptions::Mode::tail;
+
+    // The renderer reads raw audio and applies nothing of its own, so a slot's
+    // envelope, pitch and reverse have to be baked in here - exactly the
+    // buffer the engine plays.
+    std::vector<std::vector<float>> processed ((size_t) SamplePool::numSlots);
+    for (int s = SamplePool::firstUsableSlot; s <= SamplePool::lastUsableSlot; ++s)
+    {
+        if (const auto* raw = pool.rawSamples (s))
+            processed[(size_t) s] = dtk::processSlot (*raw, pool.processing (s),
+                                                      SamplePool::rate);
+    }
+
+    auto provider = [&processed] (int slot) -> const std::vector<float>*
+    {
+        if (slot < 0 || slot >= (int) processed.size()) return nullptr;
+        return processed[(size_t) slot].empty() ? nullptr : &processed[(size_t) slot];
+    };
+
+    const bool hasPhrase = phraseSection.anyLoaded();
+    const auto result = dtk::renderPattern (editor->patternKit(), groove,
+                                            hasPhrase ? &phraseSection : nullptr,
+                                            provider, opts);
+
+    if (result.samples.empty())
+    {
+        setStatus ("Nothing was rendered - the pattern has no audible trigs.", true);
+        return;
+    }
+
+    // Rendered at the pool's rate, where the timing is exact, then converted.
+    auto samples = dtk::rec::convertRate (result.samples, SamplePool::rate,
+                                          sound.exportRate, loop);
+    // Filtering can push a full-scale peak slightly over.
+    float peak = 0.0f;
+    for (const float v : samples) peak = juce::jmax (peak, std::abs (v));
+    if (peak > 1.0f)
+        for (auto& v : samples) v *= 0.995f / peak;
+
+    juce::AudioBuffer<float> buffer (1, (int) samples.size());
+    buffer.copyFrom (0, 0, samples.data(), (int) samples.size());
+
+    auto target = file.hasFileExtension ("wav") ? file
+                                                : file.withFileExtension ("wav");
+    target.deleteFile();
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::FileOutputStream> stream (target.createOutputStream());
+    if (stream == nullptr)
+    {
+        setStatus ("Could not write " + target.getFullPathName(), true);
+        return;
+    }
+
+    std::unique_ptr<juce::AudioFormatWriter> writer (
+        wav.createWriterFor (stream.get(), sound.exportRate, 1, sound.wavBits, {}, 0));
+    if (writer == nullptr)
+    {
+        setStatus ("Could not create a WAV writer.", true);
+        return;
+    }
+    stream.release();      // the writer owns it now
+
+    const bool ok = writer->writeFromAudioSampleBuffer (buffer, 0,
+                                                        buffer.getNumSamples());
+    writer.reset();
+
+    if (! ok) { setStatus ("Writing the WAV failed.", true); return; }
+
+    juce::String note = "Wrote " + target.getFileName() + " - "
+                      + juce::String (result.seconds(), 2) + " s, "
+                      + juce::String (sound.exportRate) + " Hz, "
+                      + juce::String (sound.wavBits) + " bit, "
+                      + juce::String (result.trigsPlaced) + " trig(s)";
+    if (result.phraseHits > 0)
+        note << ", " << result.phraseHits << " phrase strike(s)";
+    if (result.trigsLostToProbability > 0)
+        note << ", " << result.trigsLostToProbability << " lost to probability";
+
+    // A level change nobody asked for has to be stated, or the next render at
+    // a different density comes out at a different loudness for no visible
+    // reason.
+    if (result.wasLimited())
+        note << " - mix peaked at "
+             << juce::String (result.peakBeforeLimit, 2)
+             << ", scaled down "
+             << juce::String (-juce::Decibels::gainToDecibels (result.limiterGain), 1)
+             << " dB to fit";
+
+    setStatus (note);
+}
+
+//== the groove, as MIDI notes =================================================
+
+juce::String MainComponent::microTimingSummary() const
+{
+    const auto m = dtk::gmidi::microTimingForSwing (groove.swing);
+
+    if (m.units == 0)
+        return "Swing is straight, so no micro timing is needed on the instrument.";
+
+    juce::String s;
+    s << "On the instrument: nudge every off-beat trig by "
+      << juce::String (m.asFraction())
+      << " (" << m.units << "/384)";
+
+    if (std::abs (m.errorPercent) > 0.01)
+        s << ", the nearest it can store - that is "
+          << juce::String (m.exactSwing, 2) << " % against your "
+          << juce::String (groove.swing, 2) << " %";
+    else
+        s << ", which is exact";
+
+    if (m.clamped)
+        s << ". The nudge was capped at the device's limit";
+
+    return s + ".";
+}
+
+void MainComponent::exportMidi()
+{
+    if (editor == nullptr) { setStatus ("Nothing to export.", true); return; }
+
+    const bool havePort = midiSink.output.load() != nullptr;
+
+    juce::String blurb;
+    blurb << "Writes every trig as a MIDI note, placed at the moment it "
+             "actually sounds - the swing, the per-track shift and the "
+             "probability are baked into the timing rather than left in the "
+             "sidecar.\n\n"
+             "To get it into the Digitakt: set SETTINGS so live recording is "
+             "NOT quantised, hold REC and double-tap PLAY to arm unquantised "
+             "live recording, then play this in. The device stores the offsets "
+             "as micro timing on each trig.\n\n";
+    blurb << microTimingSummary();
+
+    if (! havePort)
+        blurb << "\n\nNo MIDI port is open, so only the file can be written.";
+
+    // The dialog sizes itself before it wraps, and long lines were cut off.
+    {
+        juce::StringArray wrapped;
+        for (const auto& paragraph : juce::StringArray::fromLines (blurb))
+        {
+            juce::String line;
+            for (const auto& word : juce::StringArray::fromTokens (paragraph, " ", ""))
+            {
+                if (line.isNotEmpty() && line.length() + word.length() >= 78)
+                    { wrapped.add (line); line.clear(); }
+                line << (line.isEmpty() ? "" : " ") << word;
+            }
+            wrapped.add (line);
+        }
+        blurb = wrapped.joinIntoString ("\n");
+    }
+
+    auto* content = new juce::AlertWindow ("Export MIDI", blurb,
+                                           juce::MessageBoxIconType::QuestionIcon);
+
+    content->addTextEditor ("reps", juce::String (defaultRepetitions()), "Repetitions:");
+    content->addComboBox ("ppq", { "960 (fine, recommended)",
+                                   "480", "192", "96" }, "Resolution:");
+    content->addComboBox ("groove", { "Bake the groove into the notes",
+                                      "Straight grid - let the device swing" },
+                          "Timing:");
+    content->addComboBox ("prob", { "Roll the dice once, write that take",
+                                    "Write every trig" }, "Probability:");
+    content->addComboBox ("tracks", { "Audio tracks only",
+                                      "Audio and MIDI tracks",
+                                      "MIDI tracks only" }, "Tracks:");
+    content->addTextEditor ("len", "0.5", "Note length (steps):");
+
+    // A count-in only makes sense when playing into something waiting to
+    // record; in a file it is an empty bar the user has to delete.
+    content->addButton ("Write a file", 1);
+    if (havePort) content->addButton ("Play into the device", 2);
+    content->addButton ("Cancel", 0);
+
+    content->enterModalState (true, juce::ModalCallbackFunction::create (
+        [this, content] (int result)
+        {
+            dtk::gmidi::Options o;
+            o.repetitions = juce::jlimit (1, 128,
+                content->getTextEditorContents ("reps").getIntValue());
+
+            switch (content->getComboBoxComponent ("ppq")->getSelectedItemIndex())
+            {
+                case 1:  o.ppq = 480; break;
+                case 2:  o.ppq = 192; break;
+                case 3:  o.ppq = 96;  break;
+                default: o.ppq = 960; break;
+            }
+
+            o.bakeGroove = content->getComboBoxComponent ("groove")
+                                  ->getSelectedItemIndex() == 0;
+            o.resolveProbability = content->getComboBoxComponent ("prob")
+                                          ->getSelectedItemIndex() == 0;
+
+            const int tracks = content->getComboBoxComponent ("tracks")
+                                      ->getSelectedItemIndex();
+            o.includeAudioTracks = tracks != 2;
+            o.includeMidiTracks  = tracks != 0;
+
+            o.seed = 0x5eed1234u;
+            o.noteLengthSteps = juce::jlimit (0.05, 16.0,
+                (double) content->getTextEditorContents ("len").getDoubleValue());
+            if (o.noteLengthSteps <= 0.0) o.noteLengthSteps = 0.5;
+
+            o.firstTrackChannel = remotePanel.firstTrackChannel();
+
+            std::unique_ptr<juce::AlertWindow> owner (content);
+            if (result == 0) return;
+
+            if (result == 2)
+            {
+                // Played in, not written: the empty bar is the point.
+                o.countInBar = true;
+                playMidiIntoDevice (o);
+                return;
+            }
+
+            chooser = std::make_unique<juce::FileChooser> (
+                "Save the groove as MIDI", juce::File(), "*.mid");
+
+            chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                | juce::FileBrowserComponent::warnAboutOverwriting,
+                [this, o] (const juce::FileChooser& fc)
+                {
+                    const auto file = fc.getResult();
+                    if (file == juce::File() || editor == nullptr) return;
+                    writeMidiToFile (file, o);
+                });
+        }), false);
+}
+
+void MainComponent::writeMidiToFile (const juce::File& file,
+                                     const dtk::gmidi::Options& options)
+{
+    if (editor == nullptr) { setStatus ("Nothing to export.", true); return; }
+
+    const auto rendered = dtk::gmidi::renderToMidi (editor->patternKit(),
+                                                    groove, options);
+
+    if (rendered.notesWritten == 0)
+    {
+        setStatus ("Nothing to write - the pattern has no trigs on the chosen "
+                   "tracks.", true);
+        return;
+    }
+
+    auto target = file;
+    if (target.getFileExtension().isEmpty()) target = target.withFileExtension ("mid");
+
+    const auto bytes = dtk::gmidi::writeSmf (
+        rendered, target.getFileNameWithoutExtension().toStdString());
+
+    if (! target.replaceWithData (bytes.data(), bytes.size()))
+    {
+        setStatus ("Could not write " + target.getFileName() + ".", true);
+        return;
+    }
+
+    juce::String note;
+    note << "Wrote " << target.getFileName() << " - "
+         << rendered.notesWritten << " note(s), "
+         << juce::String (rendered.seconds(), 2) << " s at "
+         << rendered.ppq << " ppq";
+
+    if (rendered.notesLostToProbability > 0)
+        note << ", " << rendered.notesLostToProbability << " lost to probability";
+    if (rendered.notesClipped > 0)
+        note << ", " << rendered.notesClipped
+             << " shortened to clear the next trig";
+
+    setStatus (note);
+    dtklog::write ("midi", note);
+    dtklog::write ("midi", microTimingSummary());
+}
+
+void MainComponent::playMidiIntoDevice (const dtk::gmidi::Options& options)
+{
+    if (editor == nullptr) { setStatus ("Nothing to play.", true); return; }
+
+    auto* out = midiSink.output.load();
+    if (out == nullptr) { setStatus ("No MIDI output port is open.", true); return; }
+
+    if (midiPlaying.load()) { stopMidiPlayback(); return; }
+
+    const auto rendered = dtk::gmidi::renderToMidi (editor->patternKit(),
+                                                    groove, options);
+    if (rendered.notesWritten == 0)
+    {
+        setStatus ("Nothing to play - the pattern has no trigs.", true);
+        return;
+    }
+
+    midiPlayer.start (rendered, out);
+    midiPlaying.store (true);
+
+    setStatus ("Playing " + juce::String (rendered.notesWritten)
+               + " note(s) into the instrument - one bar of count-in first. "
+                 "Arm unquantised live recording now.");
+}
+
+void MainComponent::stopMidiPlayback()
+{
+    midiPlayer.signalThreadShouldExit();
+    midiPlayer.stopThread (1000);
+    midiPlaying.store (false);
+    setStatus ("Stopped playing into the instrument.");
+}
+
+void MainComponent::MidiPlayer::start (dtk::gmidi::Result r, juce::MidiOutput* out)
+{
+    stopThread (1000);
+    rendered = std::move (r);
+    output.store (out);
+    startThread (juce::Thread::Priority::high);
+}
+
+void MainComponent::MidiPlayer::run()
+{
+    auto* out = output.load();
+    if (out == nullptr) return;
+
+    // The list, its ordering and its timing all come from the tested core; what
+    // is left here is only the waiting and the sending.
+    const auto events = dtk::gmidi::toTimedMessages (rendered);
+    if (events.empty()) return;
+
+    const double start = juce::Time::getMillisecondCounterHiRes() * 0.001;
+
+    for (const auto& e : events)
+    {
+        if (threadShouldExit()) break;
+        const double at = e.seconds;
+
+        // Sleep in slices so a stop is answered promptly, then spin the last
+        // couple of milliseconds: the whole point of this is the timing.
+        for (;;)
+        {
+            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+            const double remaining = (start + at) - now;
+            if (remaining <= 0.0015) break;
+            if (threadShouldExit()) return;
+            wait (juce::jlimit (1, 20, (int) ((remaining - 0.001) * 1000.0)));
+        }
+
+        while (juce::Time::getMillisecondCounterHiRes() * 0.001 < start + at)
+            if (threadShouldExit()) return;
+
+        out->sendMessageNow (e.noteOn
+            ? juce::MidiMessage::noteOn (e.channel, e.note, (juce::uint8) e.velocity)
+            : juce::MidiMessage::noteOff (e.channel, e.note));
+    }
+
+    // Whatever happened, leave nothing hanging.
+    for (int ch = 1; ch <= 16; ++ch)
+        out->sendMessageNow (juce::MidiMessage::allNotesOff (ch));
+
+    juce::MessageManager::callAsync ([self = juce::Component::SafePointer<MainComponent> (&owner)]
+    {
+        if (self != nullptr && self->midiPlaying.load())
+        {
+            self->midiPlaying.store (false);
+            self->setStatus ("Finished playing into the instrument.");
+        }
+    });
+}
+
+void MainComponent::showGroovePanel()
+{
+    auto* content = new GroovePanel (groove, [this]
+    {
+        // Groove is editor-only state, so it needs no pattern rewrite - just
+        // a fresh snapshot for the audio thread.
+        refreshEngine();
+        markDirty();
+        grid.repaint();
+    });
+    content->setSize (590, 430);      // wide enough for the cut group column
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned (content);
+    options.dialogTitle = "Groove";
+    options.dialogBackgroundColour = panelBg;
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = false;
+    options.launchAsync();
 }
 
 void MainComponent::showProbe()
@@ -953,7 +2240,7 @@ void MainComponent::showProbe()
 
 void MainComponent::withDiscardConfirmation (std::function<void()> proceed)
 {
-    if (! dirty) { proceed(); return; }
+    if (! hasUnsavedChanges()) { proceed(); return; }
 
     juce::AlertWindow::showOkCancelBox (
         juce::MessageBoxIconType::WarningIcon, "Discard changes?",
@@ -1037,7 +2324,7 @@ void MainComponent::dumpReceived (const dtk::ElkDump& d)
 {
     setStatus ("received " + juce::String (d.typeName())
                + " for slot " + juce::String (d.index)
-               + (d.parseError.empty() ? " - press Stop to load"
+               + (d.parseError.empty() ? " - Tools > Stop Receiving and Load (Ctrl+R) to load it"
                                        : juce::String (" - parse error: ") + d.parseError));
 }
 
@@ -1096,7 +2383,6 @@ void MainComponent::downloadPattern()
                 }
                 withDiscardConfirmation ([this, slot]
                 {
-                    downloadButton.setButtonText ("Stop");
                     setStatus ("Requesting pattern " + juce::String (slot) + "...");
                     requester.requestPattern (slot - 1);
                 });
@@ -1105,7 +2391,6 @@ void MainComponent::downloadPattern()
             {
                 withDiscardConfirmation ([this]
                 {
-                    downloadButton.setButtonText ("Stop");
                     setStatus ("Requesting the whole project - this sends 128 "
                                "patterns and can take a minute...");
                     requester.requestWholeProject();
@@ -1122,7 +2407,6 @@ void MainComponent::dumpsArriving (int count, const juce::String& latest)
 
 void MainComponent::dumpsComplete (std::vector<dtk::ElkDump> received)
 {
-    downloadButton.setButtonText ("Download");
     if (received.empty()) { setStatus ("Nothing was received.", true); return; }
 
     int patterns = 0;
@@ -1145,7 +2429,6 @@ void MainComponent::dumpsComplete (std::vector<dtk::ElkDump> received)
 
 void MainComponent::dumpsFailed (const juce::String& why)
 {
-    downloadButton.setButtonText ("Download");
     setStatus (why.upToFirstOccurrenceOf ("\n", false, false), true);
     if (why.length() > 60)
         juce::AlertWindow::showMessageBoxAsync (

@@ -10,78 +10,276 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # thing to debug. Turn it on with -DDTK_ENABLE_LTO=ON if you have the headroom.
 option(DTK_ENABLE_LTO "Build with link-time optimisation (needs plenty of RAM)" OFF)
 
+# Which versions to build. ./build.sh sets these; see "Build" in the README.
+option(DTK_BUILD_X11   "The editor window (needs the X11 development packages)" ON)
+option(DTK_BUILD_TUI   "digitakt-tui, for the terminal (needs ncurses, no X)" OFF)
+option(DTK_BUILD_WEB   "digitakt-web, used from a browser (no X)" OFF)
+option(DTK_BUILD_VSTI  "The editor as a VST3 instrument" OFF)
+option(DTK_BUILD_TESTS "The test suites and diagnostic tools (needs X11 packages)" ${DTK_BUILD_X11})
+option(DTK_LINK        "Ableton Link in the standalone versions" ON)
+
+include(FetchContent)
+find_package(Threads REQUIRED)
+if(UNIX AND NOT APPLE)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(ALSA REQUIRED alsa)
+endif()
+
+# Only the versions with a window need JUCE's own CMake setup, which builds
+# helper programs that already want X11 and freetype. The others just compile
+# the few JUCE modules they use, so they build on a machine without either.
+if(DTK_BUILD_X11 OR DTK_BUILD_VSTI OR DTK_BUILD_TESTS)
+    set(DTK_NEEDS_GUI ON)
+else()
+    set(DTK_NEEDS_GUI OFF)
+endif()
+
 # Point at an existing JUCE checkout with -DJUCE_PATH=/path/to/JUCE,
 # otherwise it is fetched automatically (~200 MB, one time).
 if(DEFINED JUCE_PATH)
-    add_subdirectory(${JUCE_PATH} JUCE)
+    get_filename_component(DTK_JUCE_DIR "${JUCE_PATH}" ABSOLUTE)
 else()
-    include(FetchContent)
     FetchContent_Declare(JUCE
         GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
         GIT_TAG        8.0.4
-        GIT_SHALLOW    TRUE)
+        GIT_SHALLOW    TRUE
+        SOURCE_SUBDIR  not-added-automatically)
     FetchContent_MakeAvailable(JUCE)
+    set(DTK_JUCE_DIR "${juce_SOURCE_DIR}")
+endif()
+if(DTK_NEEDS_GUI)
+    add_subdirectory("${DTK_JUCE_DIR}" "${CMAKE_BINARY_DIR}/JUCE")
 endif()
 
-juce_add_gui_app(DigitaktPatternEditor
-    PRODUCT_NAME  "Digitakt Pattern Editor"
-    COMPANY_NAME  "digitakt-py"
-    VERSION       ${PROJECT_VERSION}
-    NEEDS_CURL    FALSE
-    NEEDS_WEB_BROWSER FALSE)
+# Ableton Link is header-only; asio comes with it as a submodule.
+add_library(dtk_link INTERFACE)
+if(DTK_LINK)
+    if(DEFINED LINK_PATH)
+        get_filename_component(DTK_LINK_DIR "${LINK_PATH}" ABSOLUTE)
+    else()
+        FetchContent_Declare(AbletonLink
+            GIT_REPOSITORY https://github.com/Ableton/link.git
+            GIT_TAG        Link-3.1.2
+            GIT_SHALLOW    TRUE
+            GIT_SUBMODULES modules/asio-standalone
+            SOURCE_SUBDIR  not-added-automatically)
+        FetchContent_MakeAvailable(AbletonLink)
+        set(DTK_LINK_DIR "${abletonlink_SOURCE_DIR}")
+    endif()
+    include("${DTK_LINK_DIR}/AbletonLinkConfig.cmake")
+    target_link_libraries(dtk_link INTERFACE Ableton::Link)
+    target_compile_definitions(dtk_link INTERFACE DTK_ABLETON_LINK=1)
+else()
+    target_compile_definitions(dtk_link INTERFACE DTK_ABLETON_LINK=0)
+endif()
 
-target_sources(DigitaktPatternEditor PRIVATE
-    Source/Main.cpp
-    Source/MainComponent.cpp
-    Source/PatternGrid.cpp
+# Pattern format, engine and device code: in every version.
+set(DTK_SHARED_SOURCES
+    Source/ApiClient.cpp
+    Source/BlankData.cpp
     Source/DigitaktCore.cpp
     Source/DigitaktMidi.cpp
-    Source/ElektronApi.cpp
-    Source/ApiClient.cpp
     Source/DumpRequester.cpp
-    Source/SampleImport.cpp
-    Source/SamplesPanel.cpp
-    Source/SamplePool.cpp
-    Source/SequencerEngine.cpp
-    Source/PoolPanel.cpp
-    Source/RemotePanel.cpp
-    Source/RawMidiOut.cpp
-    Source/PluginRack.cpp
-    Source/InstrumentsPanel.cpp
+    Source/ElektronApi.cpp
+    Source/Groove.cpp
+    Source/GrooveMidi.cpp
+    Source/LinkSync.cpp
     Source/Log.cpp
-    Source/BlankData.cpp)
+    Source/PatternJson.cpp
+    Source/PatternRenderer.cpp
+    Source/PhraseLanes.cpp
+    Source/RawMidiOut.cpp
+    Source/Recorder.cpp
+    Source/SampleImport.cpp
+    Source/SamplePool.cpp
+    Source/SampleProcessing.cpp
+    Source/SequencerEngine.cpp
+    Source/SoundSettings.cpp)
 
-target_compile_definitions(DigitaktPatternEditor PRIVATE
+# The editor itself: the same in its own window and in a DAW.
+set(DTK_EDITOR_SOURCES ${DTK_SHARED_SOURCES}
+    Source/AppMenu.cpp
+    Source/ArrangePanel.cpp
+    Source/Firmware.cpp
+    Source/FirmwarePanel.cpp
+    Source/GroovePanel.cpp
+    Source/InstrumentsPanel.cpp
+    Source/MainComponent.cpp
+    Source/PatternBankBar.cpp
+    Source/PatternChain.cpp
+    Source/PatternGrid.cpp
+    Source/PluginRack.cpp
+    Source/PluginState.cpp
+    Source/PoolPanel.cpp
+    Source/RecordController.cpp
+    Source/RecordPanel.cpp
+    Source/RemotePanel.cpp
+    Source/SamplesPanel.cpp
+    Source/SettingsPanel.cpp)
+
+set(DTK_EDITOR_DEFINITIONS
+    DTK_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
+    JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_PLUGINHOST_VST3=1
-    JUCE_PLUGINHOST_LV2=1
-    JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:DigitaktPatternEditor,JUCE_PRODUCT_NAME>"
-    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:DigitaktPatternEditor,JUCE_VERSION>")
+    JUCE_PLUGINHOST_LV2=1)
 
-# Export symbols and keep frame pointers so the crash handler's backtrace
-# names functions instead of printing bare addresses. Costs nothing measurable
-# and is the difference between a usable crash report and a useless one.
-if(UNIX AND NOT APPLE)
-    target_link_options(DigitaktPatternEditor PRIVATE -rdynamic)
-    target_compile_options(DigitaktPatternEditor PRIVATE -fno-omit-frame-pointer)
-endif()
-
-target_link_libraries(DigitaktPatternEditor PRIVATE
+set(DTK_EDITOR_LIBRARIES
     juce::juce_gui_basics
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_formats
     juce::juce_audio_processors
     juce::juce_audio_utils
-    PUBLIC
-    juce::juce_recommended_config_flags
-    juce::juce_recommended_warning_flags)
+    juce::juce_gui_extra)
 
-if(DTK_ENABLE_LTO)
-    target_link_libraries(DigitaktPatternEditor PUBLIC juce::juce_recommended_lto_flags)
+#== the window ================================================================
+if(DTK_BUILD_X11)
+    juce_add_gui_app(DigitaktPatternEditor
+        PRODUCT_NAME  "Digitakt Pattern Editor"
+        COMPANY_NAME  "digitakt-py"
+        VERSION       ${PROJECT_VERSION}
+        NEEDS_CURL    FALSE
+        NEEDS_WEB_BROWSER FALSE)
+    target_sources(DigitaktPatternEditor PRIVATE Source/Main.cpp ${DTK_EDITOR_SOURCES})
+    target_compile_definitions(DigitaktPatternEditor PRIVATE ${DTK_EDITOR_DEFINITIONS}
+        JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:DigitaktPatternEditor,JUCE_PRODUCT_NAME>"
+        JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:DigitaktPatternEditor,JUCE_VERSION>")
+
+    # Export symbols and keep frame pointers so the crash handler's backtrace
+    # names functions instead of printing bare addresses. Costs nothing
+    # measurable and is the difference between a usable crash report and a
+    # useless one.
+    if(UNIX AND NOT APPLE)
+        target_link_options(DigitaktPatternEditor PRIVATE -rdynamic)
+        target_compile_options(DigitaktPatternEditor PRIVATE -fno-omit-frame-pointer)
+    endif()
+
+    target_link_libraries(DigitaktPatternEditor
+        PRIVATE ${DTK_EDITOR_LIBRARIES} dtk_link ${ALSA_LINK_LIBRARIES}
+        PUBLIC  juce::juce_recommended_config_flags
+                juce::juce_recommended_warning_flags)
+    if(DTK_ENABLE_LTO)
+        target_link_libraries(DigitaktPatternEditor PUBLIC juce::juce_recommended_lto_flags)
+    endif()
 endif()
 
+#== the VST3 instrument ========================================================
+if(DTK_BUILD_VSTI)
+    juce_add_plugin(DigitaktPlugin
+        PRODUCT_NAME  "Digitakt Pattern Editor"
+        COMPANY_NAME  "digitakt-py"
+        VERSION       ${PROJECT_VERSION}
+        FORMATS       VST3
+        PLUGIN_MANUFACTURER_CODE Dtpy
+        PLUGIN_CODE   Dted
+        IS_SYNTH      TRUE
+        NEEDS_MIDI_INPUT  TRUE
+        NEEDS_MIDI_OUTPUT TRUE
+        VST3_CATEGORIES Instrument Sampler
+        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        # JUCE's step that writes moduleinfo.json loads the finished plugin,
+        # which needs a display on some machines. Hosts do not need the file.
+        VST3_AUTO_MANIFEST FALSE
+        COPY_PLUGIN_AFTER_BUILD FALSE
+        NEEDS_CURL    FALSE
+        NEEDS_WEB_BROWSER FALSE)
+    target_sources(DigitaktPlugin PRIVATE Source/Plugin.cpp ${DTK_EDITOR_SOURCES})
+    # No Link here: following the DAW already includes it.
+    target_compile_definitions(DigitaktPlugin PUBLIC ${DTK_EDITOR_DEFINITIONS}
+        DTK_ABLETON_LINK=0
+        JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(DigitaktPlugin
+        PRIVATE ${DTK_EDITOR_LIBRARIES} ${ALSA_LINK_LIBRARIES}
+        PUBLIC  juce::juce_recommended_config_flags)
+endif()
+
+#== without X ==================================================================
+if(DTK_BUILD_TUI OR DTK_BUILD_WEB)
+    set(M "${DTK_JUCE_DIR}/modules")
+    add_library(dtk_headless STATIC
+        ${DTK_SHARED_SOURCES}
+        Source/Headless/Session.cpp
+        "${M}/juce_core/juce_core.cpp"
+        "${M}/juce_core/juce_core_CompilationTime.cpp"
+        "${M}/juce_events/juce_events.cpp"
+        "${M}/juce_audio_basics/juce_audio_basics.cpp"
+        "${M}/juce_audio_devices/juce_audio_devices.cpp"
+        "${M}/juce_audio_formats/juce_audio_formats.cpp")
+    # The +Drive browser is a window tab for now, and its client with it.
+    get_target_property(files dtk_headless SOURCES)
+    list(REMOVE_ITEM files Source/ApiClient.cpp)
+    set_target_properties(dtk_headless PROPERTIES SOURCES "${files}")
+
+    target_include_directories(dtk_headless PUBLIC "${M}" Source ${ALSA_INCLUDE_DIRS})
+    target_compile_definitions(dtk_headless PUBLIC
+        $<IF:$<CONFIG:Debug>,DEBUG=1,NDEBUG=1>
+        DTK_VERSION="${PROJECT_VERSION}"
+        DTK_NO_PLUGIN_HOSTING=1
+        JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
+        JUCE_STANDALONE_APPLICATION=1
+        JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_USE_CURL=0
+        JUCE_USE_MP3AUDIOFORMAT=1
+        JUCE_MODULE_AVAILABLE_juce_core=1
+        JUCE_MODULE_AVAILABLE_juce_events=1
+        JUCE_MODULE_AVAILABLE_juce_audio_basics=1
+        JUCE_MODULE_AVAILABLE_juce_audio_devices=1
+        JUCE_MODULE_AVAILABLE_juce_audio_formats=1)
+    target_link_libraries(dtk_headless PUBLIC
+        dtk_link ${ALSA_LINK_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(dtk_headless PUBLIC rt)
+        # The oldest Raspberry Pis have 64-bit atomics only as library calls.
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_libraries(dtk_headless PUBLIC atomic)
+        endif()
+    endif()
+endif()
+
+if(DTK_BUILD_TUI)
+    set(CURSES_NEED_WIDE TRUE)
+    set(CURSES_NEED_NCURSES TRUE)
+    find_package(Curses REQUIRED)
+    add_executable(digitakt-tui Source/Terminal/Main.cpp Source/Terminal/Screen.cpp
+                                Source/Terminal/Tui.cpp)
+    target_include_directories(digitakt-tui PRIVATE ${CURSES_INCLUDE_DIRS})
+    target_link_libraries(digitakt-tui PRIVATE dtk_headless ${CURSES_LIBRARIES})
+endif()
+
+if(DTK_BUILD_WEB)
+    # The page is compiled in, so the program is a single file.
+    set(DTK_PAGE "${CMAKE_BINARY_DIR}/generated/WebPage.h")
+    add_custom_command(OUTPUT "${DTK_PAGE}"
+        COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/Source/Web/page.html
+                -DOUT=${DTK_PAGE} -P ${CMAKE_SOURCE_DIR}/Tools/embed.cmake
+        DEPENDS Source/Web/page.html Tools/embed.cmake
+        VERBATIM)
+    add_executable(digitakt-web Source/Web/Main.cpp Source/Web/HttpServer.cpp
+                                Source/Web/Api.cpp "${DTK_PAGE}")
+    target_include_directories(digitakt-web PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_link_libraries(digitakt-web PRIVATE dtk_headless)
+endif()
+
+enable_testing()
+if(DTK_BUILD_TUI OR DTK_BUILD_WEB)
+    # Following a DAW and Link, and the web server's access rules. Needs no X
+    # either, so it is there whenever the headless versions are.
+    add_executable(TestSync Tests/TestSync.cpp Source/Web/HttpServer.cpp)
+    target_link_libraries(TestSync PRIVATE dtk_headless)
+    add_test(NAME sync COMMAND TestSync)
+
+    # How much of a machine the engine needs, e.g. to try a Raspberry Pi.
+    add_executable(dtk-bench EXCLUDE_FROM_ALL Tools/dtk-bench.cpp)
+    target_link_libraries(dtk-bench PRIVATE dtk_headless)
+endif()
+
+if(NOT DTK_BUILD_TESTS)
+    return()
+endif()
+
+#== tests and tools ============================================================
 # The core has no JUCE dependency, so it can be tested on its own. This is
 # what proves byte-exact agreement with the Python implementation.
 add_executable(TestCore Tests/TestCore.cpp Source/DigitaktCore.cpp Source/BlankData.cpp)
@@ -94,6 +292,20 @@ add_executable(TestApi Tests/TestApi.cpp Source/ElektronApi.cpp
 target_include_directories(TestApi PRIVATE Source)
 
 # Audio import needs JUCE's format readers, so this one links JUCE.
+juce_add_console_app(TestPatternJson PRODUCT_NAME "TestPatternJson")
+target_sources(TestPatternJson PRIVATE
+    Tests/TestPatternJson.cpp
+    Source/PatternJson.cpp
+    Source/Groove.cpp
+    Source/DigitaktCore.cpp
+    Source/BlankData.cpp)
+target_include_directories(TestPatternJson PRIVATE Source)
+target_compile_definitions(TestPatternJson PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
+target_link_libraries(TestPatternJson PRIVATE
+    juce::juce_core
+    juce::juce_recommended_config_flags)
+
 juce_add_console_app(TestSampleImport PRODUCT_NAME "TestSampleImport")
 target_sources(TestSampleImport PRIVATE
     Tests/TestSampleImport.cpp
@@ -118,6 +330,19 @@ target_sources(TestEngine PRIVATE
     Source/SequencerEngine.cpp
     Source/PluginRack.cpp
     Source/Log.cpp
+    Source/Groove.cpp
+    Source/SampleProcessing.cpp
+    Source/GroovePanel.cpp
+    Source/SampleProcessing.cpp
+    Source/PatternChain.cpp
+    Source/PhraseLanes.cpp
+    Source/PatternRenderer.cpp
+    Source/GrooveMidi.cpp
+    Source/Recorder.cpp
+    Source/Firmware.cpp
+    Source/RecordController.cpp
+    Source/RecordPanel.cpp
+    Source/ArrangePanel.cpp
     Source/SamplePool.cpp
     Source/SampleImport.cpp
     Source/ElektronApi.cpp
@@ -131,6 +356,35 @@ target_link_libraries(TestEngine PRIVATE
     juce::juce_audio_devices
     juce::juce_audio_formats
     juce::juce_audio_processors
+    juce::juce_recommended_config_flags)
+
+juce_add_console_app(TestRecordController PRODUCT_NAME "TestRecordController")
+target_sources(TestRecordController PRIVATE
+    Tests/TestRecordController.cpp
+    Source/SettingsPanel.cpp
+    Source/SoundSettings.cpp
+    Source/RecordController.cpp
+    Source/Recorder.cpp
+    Source/Firmware.cpp
+    Source/SequencerEngine.cpp
+    Source/PluginRack.cpp
+    Source/Log.cpp
+    Source/Groove.cpp
+    Source/SampleProcessing.cpp
+    Source/SamplePool.cpp
+    Source/SampleImport.cpp
+    Source/ElektronApi.cpp
+    Source/DigitaktCore.cpp
+    Source/BlankData.cpp)
+target_include_directories(TestRecordController PRIVATE Source)
+target_compile_definitions(TestRecordController PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
+    JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=1)
+target_link_libraries(TestRecordController PRIVATE
+    juce::juce_audio_devices
+    juce::juce_audio_formats
+    juce::juce_audio_processors
+    juce::juce_audio_utils
     juce::juce_recommended_config_flags)
 
 # A GUI-free sender, for isolating transfer problems on real hardware.
@@ -151,8 +405,6 @@ target_link_libraries(dtk-send PRIVATE
 
 # RawMidiOut talks to ALSA directly; juce_core does not pull it in.
 if(UNIX AND NOT APPLE)
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(ALSA REQUIRED alsa)
     target_link_libraries(dtk-send PRIVATE ${ALSA_LIBRARIES})
     target_include_directories(dtk-send PRIVATE ${ALSA_INCLUDE_DIRS})
     target_link_directories(dtk-send PRIVATE ${ALSA_LIBRARY_DIRS})
@@ -168,9 +420,78 @@ target_link_libraries(TestRack PRIVATE
     juce::juce_audio_processors
     juce::juce_recommended_config_flags)
 
-enable_testing()
+# Loads one plugin and opens its editor, and nothing else. Used to decide
+# whether a plugin crash has anything to do with this project's own code.
+juce_add_gui_app(dtk-hostcheck PRODUCT_NAME "dtk-hostcheck" NEEDS_CURL FALSE
+                 NEEDS_WEB_BROWSER FALSE)
+target_sources(dtk-hostcheck PRIVATE Tools/dtk-hostcheck.cpp Source/Log.cpp)
+target_include_directories(dtk-hostcheck PRIVATE Source)
+target_compile_definitions(dtk-hostcheck PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=1)
+target_link_libraries(dtk-hostcheck PRIVATE
+    juce::juce_audio_processors
+    juce::juce_audio_utils
+    juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(UNIX AND NOT APPLE)
+    target_link_options(dtk-hostcheck PRIVATE -rdynamic)
+    target_compile_options(dtk-hostcheck PRIVATE -fno-omit-frame-pointer)
+endif()
+
+# Groove maths and the undo history are JUCE-free, so this one builds in a
+# second and the timing can be pinned exactly.
+add_executable(TestGroove Tests/TestGroove.cpp Source/Groove.cpp)
+target_include_directories(TestGroove PRIVATE Source)
+
+add_executable(TestLongPattern Tests/TestLongPattern.cpp
+    Source/GrooveMidi.cpp Source/PatternRenderer.cpp Source/SampleProcessing.cpp
+    Source/PhraseLanes.cpp Source/Groove.cpp Source/DigitaktCore.cpp
+    Source/BlankData.cpp)
+target_include_directories(TestLongPattern PRIVATE Source)
+
+add_executable(TestFirmware Tests/TestFirmware.cpp Source/Firmware.cpp)
+target_include_directories(TestFirmware PRIVATE Source)
+
+add_executable(TestRecorder Tests/TestRecorder.cpp Source/Recorder.cpp)
+target_include_directories(TestRecorder PRIVATE Source)
+target_link_libraries(TestRecorder PRIVATE Threads::Threads)
+
+add_executable(TestGrooveMidi Tests/TestGrooveMidi.cpp
+    Source/GrooveMidi.cpp Source/PatternRenderer.cpp Source/SampleProcessing.cpp
+    Source/PhraseLanes.cpp Source/Groove.cpp Source/DigitaktCore.cpp
+    Source/BlankData.cpp)
+target_include_directories(TestGrooveMidi PRIVATE Source)
+
+add_executable(TestArrangement Tests/TestArrangement.cpp
+    Source/SampleProcessing.cpp Source/PatternChain.cpp Source/PhraseLanes.cpp
+    Source/PatternRenderer.cpp Source/Groove.cpp Source/DigitaktCore.cpp
+    Source/BlankData.cpp)
+target_include_directories(TestArrangement PRIVATE Source)
+
 add_test(NAME core COMMAND TestCore)
 add_test(NAME api COMMAND TestApi)
 add_test(NAME sample_import COMMAND TestSampleImport)
 add_test(NAME engine COMMAND TestEngine)
 add_test(NAME rack COMMAND TestRack)
+add_test(NAME groove COMMAND TestGroove)
+add_test(NAME arrangement COMMAND TestArrangement)
+add_test(NAME groovemidi COMMAND TestGrooveMidi)
+add_test(NAME recorder COMMAND TestRecorder)
+add_test(NAME firmware COMMAND TestFirmware)
+add_test(NAME longpattern COMMAND TestLongPattern)
+add_test(NAME patternjson COMMAND TestPatternJson)
+add_test(NAME recordcontroller COMMAND TestRecordController)
+
+if(DTK_BUILD_VSTI)
+    juce_add_console_app(TestPlugin PRODUCT_NAME "TestPlugin")
+    target_sources(TestPlugin PRIVATE Tests/TestPlugin.cpp)
+    target_compile_definitions(TestPlugin PRIVATE
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
+        JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(TestPlugin PRIVATE
+        juce::juce_audio_processors juce::juce_audio_utils
+        juce::juce_recommended_config_flags)
+    get_target_property(DTK_VST3 DigitaktPlugin_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+    add_test(NAME plugin COMMAND TestPlugin "${DTK_VST3}")
+endif()

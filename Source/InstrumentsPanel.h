@@ -35,7 +35,19 @@ public:
     void setTracksInUse (const std::vector<int>& midiTrackIndices);
 
     /** Shown in the routing help, so the resampling chain can be checked. */
+    /** The same switches are on the settings page. */
+    void setAudioSwitches (bool samples, bool instruments)
+    {
+        sampleAudioToggle.setToggleState (samples, juce::dontSendNotification);
+        pluginAudioToggle.setToggleState (instruments, juce::dontSendNotification);
+    }
     void setAudioOutputName (const juce::String&);
+
+    /** The loaded instruments with their sounds, for a DAW's project file. */
+    void saveInstruments (juce::ValueTree& into);
+    /** Returns what could not be loaded again. */
+    juce::StringArray loadInstruments (const juce::ValueTree& from);
+    void closeAllEditors() { for (auto& e : editors) e.reset(); }
 
     void paint (juce::Graphics&) override;
     void resized() override;
