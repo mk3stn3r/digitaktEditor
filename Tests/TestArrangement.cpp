@@ -9,6 +9,8 @@
 #include "PatternRenderer.h"
 #include "SampleProcessing.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <iostream>
 #include <numeric>

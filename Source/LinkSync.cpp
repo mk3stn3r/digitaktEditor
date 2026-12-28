@@ -7,6 +7,8 @@
 
 #include "LinkSync.h"
 
+#include <chrono>
+
 #if DTK_ABLETON_LINK
 
 struct LinkSync::Impl

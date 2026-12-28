@@ -7,7 +7,7 @@ Linux Mint / Ubuntu, from a clean machine:
 
 One version:
 
-  ./build.sh x11       the window           dist/Digitakt Pattern Editor
+  ./build.sh window    the window           dist/Digitakt Pattern Editor
   ./build.sh tui       for the terminal     dist/digitakt-tui
   ./build.sh web       for the browser      dist/digitakt-web
   ./build.sh vsti      VST3 instrument      dist/Digitakt Pattern Editor.vst3
@@ -25,5 +25,14 @@ Add --install to copy the VST3 to ~/.vst3 and the programs to ~/.local/bin,
 
 How much of this machine it needs (./build.sh bench, then dist/dtk-bench).
 Raspberry Pi: see "Hardware requirements" in README.md.
+
+macOS (Xcode or "xcode-select --install", and CMake):
+
+  ./build.sh all --install
+
+Windows (Git, and Visual Studio 2022 or its Build Tools with "Desktop
+development with C++"), in a command prompt:
+
+  build all
 
 JUCE (~200 MB) and Ableton Link are downloaded once.

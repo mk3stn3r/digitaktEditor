@@ -10,6 +10,9 @@
 
 #include "Recorder.h"
 
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
 #include <cmath>
 #include <iostream>
 #include <string>

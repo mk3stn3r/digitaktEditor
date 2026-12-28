@@ -6,10 +6,12 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
+#include <optional>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "PluginRack.h"
+#include "PluginWindow.h"
 
 class InstrumentsPanel : public juce::Component,
                          private juce::ListBoxModel,
@@ -47,7 +49,12 @@ public:
     void saveInstruments (juce::ValueTree& into);
     /** Returns what could not be loaded again. */
     juce::StringArray loadInstruments (const juce::ValueTree& from);
-    void closeAllEditors() { for (auto& e : editors) e.reset(); }
+    void closeAllEditors();
+
+    /** Puts all instrument windows away, or brings the same ones back. */
+    void toggleAllEditors();
+    bool anyEditorOpen() const;
+    bool canToggleEditors() const;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -56,6 +63,7 @@ public:
 private:
     int  getNumRows() override;
     void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool sel) override;
+    void selectedRowsChanged (int) override;
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
 
@@ -64,6 +72,8 @@ private:
     void clearSelected();
     void openEditor (int slot);
     void closeEditor (int slot);
+    void toggleEditor (int slot);
+    void windowsChanged();
     juce::File settingsFile() const;
     void loadKnownPlugins();
     void saveKnownPlugins();
@@ -79,7 +89,7 @@ private:
     juce::TextButton scanButton   { "Scan for plugins..." };
     juce::TextButton assignButton { "Assign to track..." };
     juce::TextButton clearButton  { "Clear track" };
-    juce::TextButton editorButton { "Open editor" };
+    juce::TextButton editorButton { "Open window" };
     juce::ToggleButton genericEditorToggle { "Generic parameter editor" };
     juce::Label header;
     juce::Label hint;
@@ -95,7 +105,9 @@ private:
 
     // One window per slot, never more: createEditorIfNeeded returns the same
     // editor object each time, so a second owning window would delete it twice.
-    std::array<std::unique_ptr<juce::DocumentWindow>, PluginRack::numSlots> editors;
+    std::array<std::unique_ptr<PluginWindow>, PluginRack::numSlots> editors;
+    std::array<std::optional<juce::Point<int>>, PluginRack::numSlots> positions;
+    std::array<bool, PluginRack::numSlots> hidden {};     // by toggleAllEditors
     std::unique_ptr<juce::DialogWindow> scanWindow;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InstrumentsPanel)

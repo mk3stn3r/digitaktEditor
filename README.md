@@ -20,8 +20,9 @@ It comes in four versions that share the same engine and the same files:
 
 `./build.sh all` builds them all; see [Build](#build).
 
-Built for **Digitakt I (OS 1.52) on Linux Mint**. Nothing in the editor itself
-is Linux-specific, but it has only been built and run on Linux.
+Built for **Digitakt I (OS 1.52) on Linux Mint**. It also compiles on **macOS**
+and **Windows**; see [macOS](#macos) and [Windows](#windows) for how, and for what
+has and has not been tried there.
 
 **Documentation**
 
@@ -338,6 +339,12 @@ Scan once - the plugin list is remembered in
 instruments are offered, because an effect cannot be sequenced from a MIDI
 track. Double-click a track to open its plugin editor; plugins without an
 editor of their own get JUCE's generic parameter view.
+
+Each editor sits in a window with minimise and close buttons
+(`Source/PluginWindow.h`). The editor draws that frame itself, so it is there
+under every window manager, and it stays on the screen when a plugin is taller
+than that. Closing it never stops the sound. `Ctrl+H` hides all of them and brings
+them back.
 
 On Linux the usual search paths are `~/.vst3` and `/usr/lib/vst3`, and `~/.lv2`
 and `/usr/lib/lv2`.
@@ -964,7 +971,7 @@ Digitakt storage versions round-trip byte-for-byte, enforced by the tests.
 ## Build
 
 ```bash
-./build.sh x11       # the window
+./build.sh window    # the window ("x11" means the same)
 ./build.sh tui       # for the terminal
 ./build.sh web       # for the browser
 ./build.sh vsti      # the VST3 instrument
@@ -973,6 +980,8 @@ Digitakt storage versions round-trip byte-for-byte, enforced by the tests.
 ./build.sh docs      # the manual and the cheat sheet as PDF
 ```
 
+This is for Linux and macOS. On Windows it is `build window` and so on.
+
 The results land in `dist/`. Several can be named at once, as in
 `./build.sh tui web`. The script checks for missing packages first and prints
 the `apt` line that installs them.
@@ -980,7 +989,7 @@ the `apt` line that installs them.
 | Option | Effect |
 |---|---|
 | `--clean` | Start over instead of building only what changed |
-| `--install` | Also copy the VST3 to `~/.vst3` and the programs to `~/.local/bin` |
+| `--install` | Also copy the VST3 and the programs to where the system looks for them |
 | `--tests` | Also build and run the tests |
 | `-jN` | Compilers at once. Without it, one per processor, or fewer when memory is short |
 
@@ -989,7 +998,7 @@ so building one never disturbs another. JUCE (~200 MB) and Ableton Link are
 downloaded once and shared. To use copies you already have, set `JUCE_PATH` and
 `LINK_PATH`.
 
-### Packages
+### Packages on Linux
 
 For every version on Linux Mint / Ubuntu:
 
@@ -1012,6 +1021,75 @@ sudo apt install libx11-dev libxext-dev libxinerama-dev libxrandr-dev \
 
 `digitakt-tui` and `digitakt-web` are compiled without any graphics module, so
 they need none of these last packages, neither to build nor to run.
+
+### macOS
+
+Needs macOS 11 or newer, Apple's compiler and CMake:
+
+```bash
+xcode-select --install
+brew install cmake
+./build.sh all --install
+```
+
+The app goes to `~/Applications`, the VST3 to `~/Library/Audio/Plug-Ins/VST3`,
+and the terminal and browser versions to `~/.local/bin`. `--universal` builds for
+Apple silicon and Intel in one. The window also hosts Audio Units.
+
+- Shortcuts use Command instead of Ctrl. Hiding the instrument windows is
+  Shift+Command+H, because Command+H hides the whole program.
+- macOS asks for the microphone the first time something is recorded.
+- A program built on another Mac is held back until you allow it:
+  `xattr -dr com.apple.quarantine "Digitakt Pattern Editor.app"`.
+
+### Windows
+
+Needs Windows 10 or newer, [Git](https://git-scm.com/download/win), and Visual
+Studio 2022 or newer with **Desktop development with C++**. The free *Build Tools
+for Visual Studio* are enough, and bring CMake along. In a normal command prompt:
+
+```bat
+build all
+build vsti --install
+```
+
+`build` alone lists everything. `--install` copies the programs to
+`%LOCALAPPDATA%\Programs\Digitakt Pattern Editor` and the VST3 to
+`%LOCALAPPDATA%\Programs\Common\VST3`, which needs no administrator. If your DAW
+does not look there, copy it to `C:\Program Files\Common Files\VST3`.
+
+The programs need nothing else installed. The terminal version uses PDCurses,
+which is downloaded and compiled in; run it in Windows Terminal or the normal
+console, 80 x 24 or larger.
+
+### What differs from Linux
+
+- Patterns go out through the system's MIDI port, which cannot confirm that they
+  arrived. The confirmed way uses ALSA, so it exists on Linux only.
+- The OS update tab cannot send. Use Elektron Transfer, which exists for macOS and
+  Windows.
+- Instrument windows have the system's own frame.
+- JUCE is 8.0.14 there and 8.0.4 on Linux, because today's Xcode and Visual Studio
+  need the newer one.
+
+**What has been tried.** There was no Mac and no Windows computer:
+
+| | Windows | macOS |
+|---|---|---|
+| Our own source files | all compile | all compile (Apple silicon) |
+| Finished programs | all four built with a cross-compiler, not with Visual Studio | not built: that needs Apple's own files |
+| Tests | all 16 suites pass in Wine | not run |
+| On screen | terminal and browser versions work in Wine. The window opens and draws, without lettering, because JUCE shows no text in Wine | not seen |
+| Sound, MIDI, a Digitakt, a DAW | not tried | not tried |
+
+If the build stops with an error on a real machine, the first lines with `error`
+in them are what is needed to fix it.
+
+### On GitHub, without a Mac or Windows machine
+
+`.github/workflows/build.yml` builds and tests all four versions on Linux, macOS
+and Windows whenever the project is pushed to GitHub. The finished programs are
+under *Artifacts* on the page of the run. It has not been run yet.
 
 ### Manual and cheat sheet
 
@@ -1224,6 +1302,7 @@ Sound
   SampleProcessing     ADSR, varispeed pitch, reverse (no JUCE)
   SequencerEngine      sequencer, voices, clock and notes to the Digitakt
   PluginRack           one hosted instrument per MIDI track
+  PluginWindow         the window around its interface
   PatternChain         the chain and its position (no JUCE)
   PhraseLanes          phrase lanes, ratchets, truncation (no JUCE)
   PatternRenderer      offline render, shared with the live engine
@@ -1254,10 +1333,12 @@ Window and VSTi
   SamplesPanel, PoolPanel, InstrumentsPanel, ArrangePanel,
   RecordPanel, FirmwarePanel, RemotePanel      one per tab
   Log                  log file and crash handler
+  AppFolder.h          where settings and the log are, per system
 
 Without X
   Headless/Session     document, playback and device for the two below
-  Terminal/Screen      drawing, menus and dialogs on ncurses
+  Headless/Console     what differs between Linux, macOS and Windows consoles
+  Terminal/Screen      drawing, menus and dialogs on ncurses (Windows: PDCurses)
   Terminal/Tui         the terminal version
   Web/HttpServer       a small web server and its access rules
   Web/Api              what the page can ask for and do
@@ -1286,6 +1367,7 @@ docs
 | TestArrangement | 93 | shaping, chain, phrase lanes, rendering |
 | TestEngine | 86 | step timing, voices, track lengths, clock, notes |
 | TestRack | 11 | plugin hosting with stand-in plugins |
+| TestPluginWindow | 20 | the window around an instrument: buttons, size, position |
 | TestRecorder | 76 | capture, trimming, rate conversion |
 | TestRecordController | 48 | stems, sample rates, settings file |
 | TestApi | 53 | +Drive protocol against a simulated device |
@@ -1294,7 +1376,7 @@ docs
 | TestSync | 43 | following a DAW, notes from it, two Link programs, web access rules |
 | TestPlugin | 15 | loads the finished VST3 like a DAW does |
 
-718 checks in total. `./build.sh all --tests` runs all 15 suites; TestSync and
+738 checks in total. `./build.sh all --tests` runs all 16 suites; TestSync and
 TestPlugin come with the versions they test. The rack tests
 use stand-in plugins that report more than stereo and change channel count
 mid-session, so the hosting bugs that only show up with a real VST are caught
@@ -1320,8 +1402,12 @@ its `--map` option for custom MIDI channel routing has no GUI equivalent yet.
 Every run writes to:
 
 ```
-~/.config/digitakt-editor/digitakt-editor.log
+~/.config/digitakt-editor/digitakt-editor.log                          Linux
+~/Library/Application Support/digitakt-editor/digitakt-editor.log      macOS
+%APPDATA%\digitakt-editor\digitakt-editor.log                          Windows
 ```
+
+The settings and the plugin list are in the same folder.
 
 The previous run is kept beside it as `digitakt-editor.previous.log`, so the
 restart after a crash does not overwrite the report of the crash.

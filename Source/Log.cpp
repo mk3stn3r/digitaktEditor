@@ -1,6 +1,15 @@
 #include "Log.h"
+#include "AppFolder.h"
 
 #include <csignal>
+#include <iostream>
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
 
 namespace dtklog
 {
@@ -15,11 +24,11 @@ namespace
 
     juce::File defaultFile()
     {
-        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                  .getChildFile ("digitakt-editor")
+        return appFolder()
                   .getChildFile (inPlugin ? "digitakt-plugin.log" : "digitakt-editor.log");
     }
 
+   #if ! JUCE_WINDOWS
     const char* signalName (int sig)
     {
         switch (sig)
@@ -35,7 +44,22 @@ namespace
             default:      return "unknown signal";
         }
     }
+   #endif
 
+   #if JUCE_WINDOWS
+    void crashHandler (void* exceptionPointers)
+    {
+        if (crashHook != nullptr) crashHook();
+        const auto* e = static_cast<const EXCEPTION_POINTERS*> (exceptionPointers);
+        const auto code = e != nullptr && e->ExceptionRecord != nullptr
+                        ? (juce::uint32) e->ExceptionRecord->ExceptionCode : 0u;
+        backtrace ("CRASH - exception 0x" + juce::String::toHexString ((int) code)
+                   + (code == 0xc0000005u ? " (bad memory access)"
+                    : code == 0xc0000094u ? " (integer divide by zero)"
+                    : code == 0xc00000fdu ? " (stack overflow)" : ""));
+        if (stream != nullptr) stream->flush();
+    }
+   #else
     void crashHandler (void* signumAsPointer)
     {
         // JUCE passes the signal number through as the pointer value, and
@@ -50,6 +74,7 @@ namespace
                    + juce::String (signalName (sig)));
         if (stream != nullptr) stream->flush();
     }
+   #endif
 }
 
 juce::File file() { return defaultFile(); }

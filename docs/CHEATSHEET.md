@@ -1,7 +1,7 @@
 # Digitakt Pattern Editor – Cheat sheet
 
 Small letter = down, capital (with Shift) = up. Inside the program, `F1` shows
-the keys.
+the keys. On macOS, `Ctrl` in the window is Command.
 
 ## Step grid
 
@@ -86,6 +86,7 @@ Click into the grid first. These act on the selected step.
 | `Alt+1` … `Alt+4` | Steps 1–32, 33–64, 65–96, 97–128 |
 | `F11` | Full screen |
 | `Ctrl+M` | Minimise |
+| `Ctrl+H` | Hide or show the instrument windows |
 | `F1` | List of shortcuts |
 
 ## Reading the grid

@@ -49,6 +49,9 @@ If you hear nothing, open **File > Settings...** and check the output device.
 
 ## 2. The window
 
+This manual was written on Linux. On macOS, read Command wherever it says `Ctrl`,
+except in the terminal version.
+
 ![The main window with numbered parts](images/overview.png)
 
 | | Part | What it is for |
@@ -249,6 +252,16 @@ VST3 or LV2 instrument on your computer.
 3. Enter notes on M1–M8 like on any other track.
 4. Double-click a track to open the plugin's window. If that window causes
    trouble, tick **Generic parameter editor** for a plain one.
+
+**Putting the window away again.** The instrument keeps playing in every case:
+
+- **×** in its title bar closes it, and **–** minimises it to the taskbar.
+- On the page, select the track and press **Close window**. The same button says
+  **Open window** or **Show window** when it is closed or minimised, and the list
+  shows which windows are open.
+- **Window > Hide Instrument Windows** (`Ctrl+H`) puts all of them away at once
+  and brings the same ones back, each where it was. On macOS it is
+  `Shift+Cmd+H`.
 
 **Playing them from the Digitakt:** tick **Play these from the Digitakt's MIDI
 tracks** and set **M1 channel** to the channel M1 sends on. M2 to M8 follow on
@@ -550,7 +563,8 @@ If you stop the program with unsaved patterns, it keeps them in a folder called
 ## 19. In a DAW
 
 `Digitakt Pattern Editor.vst3` is the same editor as an instrument plugin. Copy
-it to `~/.vst3` (`./build.sh vsti --install` does that), let the DAW look for
+it to `~/.vst3` (macOS: `~/Library/Audio/Plug-Ins/VST3`, Windows:
+`C:\Program Files\Common Files\VST3`; `--install` when building does that), let the DAW look for
 new plugins, and put it on an instrument track.
 
 ![The editor as a plugin](images/vsti.png)

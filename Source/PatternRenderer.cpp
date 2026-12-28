@@ -1,5 +1,6 @@
 #include "PatternRenderer.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 

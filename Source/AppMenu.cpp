@@ -24,7 +24,7 @@ namespace
 
         cmdPlay = 0x1401, cmdLoop, cmdFollow, cmdLink, cmdLinkTransport, cmdDownload, cmdReceive, cmdSend, cmdProbe,
 
-        cmdMinimise = 0x1501, cmdFullScreen, cmdResetSize,
+        cmdMinimise = 0x1501, cmdFullScreen, cmdResetSize, cmdInstruments,
 
         cmdShortcuts = 0x1601, cmdShowLog, cmdAbout
     };
@@ -85,7 +85,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
                 else if (link.available())    add ({ 0, cmdLink, cmdLinkTransport });
                 add ({ 0, cmdDownload, cmdReceive, cmdSend, cmdProbe }); break;
         case 4: if (host == nullptr) add ({ cmdMinimise, cmdFullScreen });
-                add ({ cmdResetSize });
+                add ({ cmdResetSize, 0, cmdInstruments });
                 break;
         case 5: add ({ cmdShortcuts, cmdShowLog, 0, cmdAbout }); break;
         default: break;
@@ -101,7 +101,7 @@ void MainComponent::getAllCommands (juce::Array<juce::CommandID>& ids)
     for (int i = 0; i < tabs.getNumTabs(); ++i)       ids.add (cmdTab + i);
     for (int i = 0; i < PatternGrid::numPages; ++i)   ids.add (cmdPage + i);
     ids.addArray ({ cmdPlay, cmdLoop, cmdDownload, cmdReceive, cmdSend, cmdProbe,
-                    cmdResetSize, cmdShortcuts, cmdShowLog, cmdAbout });
+                    cmdResetSize, cmdInstruments, cmdShortcuts, cmdShowLog, cmdAbout });
 
     // Quitting and the window itself are the DAW's business in a plugin.
     if (host == nullptr) ids.addArray ({ cmdQuit, cmdMinimise, cmdFullScreen });
@@ -172,6 +172,16 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case cmdResetSize:  set ("Default Size", 4);
                             info.setActive (juce::Desktop::getInstance().getKioskModeComponent()
                                                 == nullptr); return;
+
+        case cmdInstruments: set (instrumentsPanel.anyEditorOpen() ? "Hide Instrument Windows"
+                                                                   : "Show Instrument Windows",
+                                  4, 'h',
+                                 #if JUCE_MAC
+                                  ctrlShift);       // Cmd+H hides the whole program there
+                                 #else
+                                  ctrl);
+                                 #endif
+                            info.setActive (instrumentsPanel.canToggleEditors()); return;
 
         case cmdShortcuts:  set ("Keyboard Shortcuts", 5, juce::KeyPress::F1Key); return;
         case cmdShowLog:    set ("Show Log File", 5); return;
@@ -258,6 +268,7 @@ bool MainComponent::perform (const InvocationInfo& invocation)
             }
             return true;
 
+        case cmdInstruments: instrumentsPanel.toggleAllEditors(); return true;
         case cmdShortcuts:  showShortcuts(); return true;
         case cmdShowLog:    dtklog::file().revealToUser(); return true;
         case cmdAbout:

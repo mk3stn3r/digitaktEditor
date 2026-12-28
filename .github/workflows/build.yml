@@ -1,0 +1,42 @@
+# Builds and tests all four versions on Linux, macOS and Windows whenever the
+# project is pushed to GitHub. The finished programs are under "Artifacts" on the
+# page of the run, so nobody needs a Mac or a Windows machine to make them.
+name: build
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git pkg-config libasound2-dev libncurses-dev \
+            libx11-dev libxext-dev libxinerama-dev libxrandr-dev libxcursor-dev libxcomposite-dev \
+            libfreetype-dev libfontconfig1-dev xvfb
+      - run: xvfb-run -a ./build.sh all --tests
+      - run: tar -cf linux.tar -C dist .
+      - uses: actions/upload-artifact@v4
+        with: { name: digitakt-linux, path: linux.tar }
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./build.sh all --tests --universal
+      # As a tar, because the upload would lose which files are programs.
+      - run: tar -cf macos.tar -C dist .
+      - uses: actions/upload-artifact@v4
+        with: { name: digitakt-macos, path: macos.tar }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: .\build.bat all --tests
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with: { name: digitakt-windows, path: dist }

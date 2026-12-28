@@ -126,7 +126,7 @@ void FirmwarePanel::refreshPorts()
     if (ports.empty())
     {
         portBox.addItem (RawMidiOut::available()
-                         ? "no MIDI ports found" : "not available on this build",
+                         ? "no MIDI ports found" : "use Elektron Transfer on this system",
                          1);
         portBox.setSelectedId (1, juce::dontSendNotification);
         portBox.setEnabled (false);

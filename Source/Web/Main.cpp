@@ -3,10 +3,11 @@
     The sound comes from the machine this runs on.
 */
 
-#include <csignal>
+#include <atomic>
 #include <iostream>
-#include <thread>
+#include <vector>
 
+#include "../Headless/Console.h"
 #include "../Log.h"
 #include "Api.h"
 
@@ -33,21 +34,22 @@ int main (int argc, char** argv)
     int port = 8052;
     bool lan = false, openPage = false;
     juce::String pattern;
-    for (int i = 1; i < argc; ++i)
+    console::useUtf8();
+    const auto args = console::arguments (argc, argv);
+    for (int i = 0; i < args.size(); ++i)
     {
-        const juce::String a = juce::CharPointer_UTF8 (argv[i]);
+        const auto a = args[i];
         if (a == "--help" || a == "-h") { usage(); return 0; }
         if (a == "--version") { std::cout << DTK_VERSION "\n"; return 0; }
         if (a == "--lan") lan = true;
         else if (a == "--open") openPage = true;
-        else if (a == "--port" && i + 1 < argc) port = juce::String (argv[++i]).getIntValue();
+        else if (a == "--port" && i + 1 < args.size()) port = args[++i].getIntValue();
         else if (a.startsWith ("-")) { std::cerr << "Unknown option " << a << "\n\n"; usage(); return 2; }
         else pattern = a;
     }
     if (port < 1 || port > 65535) { std::cerr << "The port must be 1 to 65535.\n"; return 2; }
 
-    std::signal (SIGPIPE, SIG_IGN);             // a browser may hang up any time
-    for (const int s : { SIGTERM, SIGINT, SIGHUP }) std::signal (s, onSignal);
+    console::onQuit (onSignal);
 
     const juce::ScopedJuceInitialiser_GUI juceUp;       // the message loop, no GUI
     dtklog::start();

@@ -2,12 +2,10 @@
     digitakt-tui - the pattern editor for a terminal. Needs no X server.
 */
 
-#include <csignal>
-#include <cstdio>
-#include <fcntl.h>
+#include <atomic>
 #include <iostream>
-#include <unistd.h>
 
+#include "../Headless/Console.h"
 #include "../Log.h"
 #include "Tui.h"
 
@@ -33,10 +31,11 @@ int main (int argc, char** argv)
     juce::String pattern, wav, midi;
     bool loop = false;
     int repeat = 0;
-    for (int i = 1; i < argc; ++i)
+    console::useUtf8();
+    const auto args = console::arguments (argc, argv);
+    for (int i = 0; i < args.size(); ++i)
     {
-        const juce::String a = juce::CharPointer_UTF8 (argv[i]);
-        const juce::String next = i + 1 < argc ? juce::String (juce::CharPointer_UTF8 (argv[i + 1])) : juce::String();
+        const auto a = args[i], next = args[i + 1];
         if (a == "--help" || a == "-h") { usage(); return 0; }
         if (a == "--version") { std::cout << DTK_VERSION "\n"; return 0; }
         if (a == "--loop") loop = true;
@@ -52,14 +51,10 @@ int main (int argc, char** argv)
     }
 
     const bool batch = wav.isNotEmpty() || midi.isNotEmpty();
-    if (! batch && ! (isatty (0) && isatty (1)))
+    if (! batch && ! console::isTerminal())
         { std::cerr << "digitakt-tui needs a terminal. See --help for use in scripts.\n"; return 2; }
 
-    // ALSA, JUCE and the log write to stderr, which would land in the picture.
-    const int realStderr = dup (2);
-    const int sinkFd = ::open ("/dev/null", O_WRONLY);
-    if (sinkFd >= 0) { dup2 (sinkFd, 2); ::close (sinkFd); }
-
+    const console::Quiet quiet;
     const juce::ScopedJuceInitialiser_GUI juceUp;       // the message loop, no GUI
     dtklog::start();
     int result = 0;
@@ -75,7 +70,7 @@ int main (int argc, char** argv)
 
         if (batch)
         {
-            auto report = [&] { dprintf (realStderr, "%s\n", session.status.toRawUTF8()); };
+            auto report = [&] { quiet.print (session.status); };
             if (ok && wav.isNotEmpty())
             {
                 ok = session.exportWav (here.getChildFile (wav), loop, repeat > 0 ? repeat : session.defaultRepetitions());
@@ -92,13 +87,12 @@ int main (int argc, char** argv)
         }
         else
         {
-            for (const int s : { SIGTERM, SIGHUP, SIGINT }) std::signal (s, onSignal);
+            console::onQuit (onSignal);
             dtklog::setCrashHook ([] { term::close(); });
             term::open();
             Tui (session).run (quitRequested);
             term::close();
         }
     }
-    dup2 (realStderr, 2);
     return result;
 }

@@ -1,4 +1,5 @@
 #include "SoundSettings.h"
+#include "AppFolder.h"
 
 #include <algorithm>
 #include <iterator>
@@ -14,8 +15,7 @@ namespace
 
 juce::File SoundSettings::file()
 {
-    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-              .getChildFile ("digitakt-editor").getChildFile ("settings.xml");
+    return appFolder().getChildFile ("settings.xml");
 }
 
 SoundSettings SoundSettings::load (const juce::File& f, std::unique_ptr<juce::XmlElement>& device)

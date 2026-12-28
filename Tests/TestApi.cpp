@@ -10,6 +10,8 @@
 
 #include "../Source/ElektronApi.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <iostream>

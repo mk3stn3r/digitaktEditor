@@ -1,5 +1,6 @@
 #include "GrooveMidi.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 

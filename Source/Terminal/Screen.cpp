@@ -2,11 +2,24 @@
 
 #include <clocale>
 #include <cstring>
-#include <langinfo.h>
 
-#define NCURSES_WIDECHAR 1
-#define NCURSES_NOMACROS 1
-#include <curses.h>
+#ifdef _WIN32
+ #include <curses.h>            // PDCurses, built with this program
+#else
+ #include <langinfo.h>
+ #define NCURSES_WIDECHAR 1
+ #define NCURSES_NOMACROS 1
+ #ifdef __APPLE__
+  #define _XOPEN_SOURCE_EXTENDED 1
+ #endif
+ #include <curses.h>
+#endif
+
+// The ncurses that comes with macOS has an older mouse interface that does not
+// know the wheel turning down.
+#ifndef BUTTON5_PRESSED
+ #define BUTTON5_PRESSED 0
+#endif
 
 namespace term
 {
@@ -70,13 +83,19 @@ namespace
 void open()
 {
     std::setlocale (LC_ALL, "");
+   #ifdef _WIN32
+    isUtf8 = true;              // PDCurses takes UTF-8 and writes Unicode
+   #else
     isUtf8 = std::strcmp (nl_langinfo (CODESET), "UTF-8") == 0;
+   #endif
     initscr();
     raw();                          // Ctrl+S, Ctrl+Q and Ctrl+Z are ours
     noecho();
     nonl();                         // tells Enter from Ctrl+J
     keypad (stdscr, TRUE);
-    set_escdelay (25);
+   #ifndef _WIN32
+    set_escdelay (25);          // Windows reports Escape as a key, not a byte
+   #endif
     curs_set (0);
     mousemask (BUTTON1_PRESSED | BUTTON1_CLICKED | BUTTON4_PRESSED | BUTTON5_PRESSED, nullptr);
     mouseinterval (0);
@@ -170,13 +189,22 @@ Event read (int ms)
             case KEY_BACKSPACE: return { backspace };
             // The Linux console's terminfo calls Ctrl+Z a key of its own.
             case KEY_SUSPEND: return { 26 };
-            case KEY_DC: return { del };        case KEY_RESIZE: return { resized };
+            case KEY_DC: return { del };
+            case KEY_RESIZE:
+               #ifdef _WIN32
+                resize_term (0, 0);         // take the window's new size
+               #endif
+                return { resized };
+           #ifdef PADENTER
+            case PADENTER: return { enter };
+           #endif
             case KEY_MOUSE:
             {
                 MEVENT m;
                 if (getmouse (&m) != OK) return {};
                 if (m.bstate & BUTTON4_PRESSED) return { up, m.x, m.y };
                 if (m.bstate & BUTTON5_PRESSED) return { down, m.x, m.y };
+                if ((m.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)) == 0) return {};
                 return { mouse, m.x, m.y };
             }
             default: return {};

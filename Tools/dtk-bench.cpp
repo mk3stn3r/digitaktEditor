@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <vector>
 
@@ -21,8 +22,9 @@ static double microsSince (Clock::time_point t)
 
 static void residentMemory()
 {
-    if (auto* f = std::fopen ("/proc/self/status", "r"))
+    if (auto* f = std::fopen ("/proc/self/status", "r"))      // Linux only
     {
+        std::puts ("Memory of this test:");
         char line[256];
         while (std::fgets (line, sizeof (line), f))
             if (juce::String (line).startsWith ("VmRSS") || juce::String (line).startsWith ("VmHWM"))
@@ -114,7 +116,6 @@ int main (int argc, char** argv)
     const auto text = patternjson::write (kit, groove, context);
     time ("reading the pattern file", 10, [&] { n += (int) patternjson::read (text).kit.has_value(); });
 
-    std::printf ("Memory of this test:\n");
     residentMemory();
     return n == 0;
 }

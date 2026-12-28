@@ -10,6 +10,8 @@
 #include "GrooveMidi.h"
 #include "PatternRenderer.h"
 
+#include <algorithm>
+#include <utility>
 #include <cmath>
 #include <iostream>
 #include <map>

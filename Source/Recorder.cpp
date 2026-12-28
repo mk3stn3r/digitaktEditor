@@ -1,5 +1,6 @@
 #include "Recorder.h"
 
+#include <cstdlib>
 #include <numeric>
 #include <algorithm>
 #include <cmath>

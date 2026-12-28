@@ -10,7 +10,9 @@
 
 #include "../Source/DigitaktCore.h"
 
+#include <iterator>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <random>
@@ -41,7 +43,8 @@ static void writeFile (const std::string& path, const Bytes& b)
 
 int main (int argc, char** argv)
 {
-    const std::string outDir = argc > 1 ? argv[1] : "/tmp";
+    const std::string outDir = argc > 1 ? argv[1]
+                               : std::filesystem::temp_directory_path().string();
 
     // --- seven bit codec ---------------------------------------------------
     {

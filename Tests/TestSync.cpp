@@ -5,6 +5,7 @@
     Built without any graphics module, like the versions it is made for.
 */
 
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <thread>

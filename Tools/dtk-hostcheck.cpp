@@ -16,6 +16,8 @@
 
 #include "Log.h"
 
+#include <iostream>
+
 class HostCheckApplication : public juce::JUCEApplication
 {
 public:
@@ -48,7 +50,11 @@ public:
         const bool generic  = commandLine.contains ("--generic");
         const bool noEditor = commandLine.contains ("--no-editor");
 
+       #if JUCE_VERSION >= 0x80009
+        juce::addDefaultFormatsToManager (formats);
+       #else
         formats.addDefaultFormats();
+       #endif
         DTK_LOG ("hostcheck", "scanning " + file.getFullPathName());
 
         juce::OwnedArray<juce::PluginDescription> found;

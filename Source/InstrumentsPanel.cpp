@@ -1,4 +1,8 @@
 #include "InstrumentsPanel.h"
+#include "AppFolder.h"
+
+#include <algorithm>
+#include <utility>
 
 #include "Log.h"
 
@@ -10,69 +14,15 @@ namespace
     const juce::Colour textDim    { 0xff7d858f };
     const juce::Colour usedColour { 0xff7fc7a8 };
     const juce::Colour errColour  { 0xffe07a5f };
-
-    /** An editor window that lets the plugin go when it is closed. */
-    class PluginWindow : public juce::DocumentWindow
-    {
-    public:
-        PluginWindow (juce::AudioPluginInstance& p, const juce::String& title,
-                      bool forceGeneric, std::function<void()> onCloseIn)
-            : DocumentWindow (title, juce::Colour (0xff16181c), closeButton),
-              onClose (std::move (onCloseIn))
-        {
-            setUsingNativeTitleBar (true);
-
-            juce::AudioProcessorEditor* editor = nullptr;
-            if (! forceGeneric) editor = p.createEditorIfNeeded();
-
-            const bool generic = (editor == nullptr);
-            if (generic) editor = new juce::GenericAudioProcessorEditor (p);
-
-            // `true` makes the window adopt the editor's own size. That size
-            // is the plugin's business, not ours.
-            setContentOwned (editor, true);
-
-            // Only make the window resizable if the editor actually is. A
-            // non-resizable VST3 view that gets resized anyway is told its
-            // dimensions are something it never agreed to, and plugins do
-            // layout arithmetic on those numbers.
-            const bool resizable = generic || editor->isResizable();
-            setResizable (resizable, false);
-
-            if (resizable)
-                if (auto* constrainer = editor->getConstrainer())
-                    setResizeLimits (juce::jmax (1, constrainer->getMinimumWidth()),
-                                     juce::jmax (1, constrainer->getMinimumHeight()),
-                                     constrainer->getMaximumWidth(),
-                                     constrainer->getMaximumHeight());
-
-            // Never force a minimum: only rescue a genuinely degenerate size,
-            // which would otherwise be a zero to divide by.
-            const int w = getWidth()  > 0 ? getWidth()  : 400;
-            const int h = getHeight() > 0 ? getHeight() : 200;
-
-            DTK_LOG ("plugin", title + " editor: "
-                     + (generic ? juce::String ("generic") : juce::String ("native"))
-                     + " " + juce::String (w) + "x" + juce::String (h)
-                     + (resizable ? " resizable" : " fixed size"));
-
-            centreWithSize (w, h);
-            setVisible (true);
-        }
-
-        /** Destroying the window destroys the editor, which is what tells the
-            plugin its editor is gone. Merely hiding it leaves the plugin
-            believing an editor is still attached. */
-        void closeButtonPressed() override { if (onClose) onClose(); }
-
-    private:
-        std::function<void()> onClose;
-    };
 }
 
 InstrumentsPanel::InstrumentsPanel (PluginRack& r) : rack (r)
 {
+   #if JUCE_VERSION >= 0x80009
+    juce::addDefaultFormatsToManager (formats);
+   #else
     formats.addDefaultFormats();
+   #endif
     loadKnownPlugins();
     known.addChangeListener (this);
 
@@ -88,7 +38,7 @@ InstrumentsPanel::InstrumentsPanel (PluginRack& r) : rack (r)
     add (scanButton,   [this] { scanForPlugins(); });
     add (assignButton, [this] { assignToSelected(); });
     add (clearButton,  [this] { clearSelected(); });
-    add (editorButton, [this] { openEditor (list.getSelectedRow()); });
+    add (editorButton, [this] { toggleEditor (list.getSelectedRow()); });
 
     addAndMakeVisible (header);
     header.setColour (juce::Label::textColourId, textCol);
@@ -103,7 +53,7 @@ InstrumentsPanel::InstrumentsPanel (PluginRack& r) : rack (r)
         "sound themselves. Assign an instrument here and M1-M8 become playable "
         "parts of the same pattern, sequenced by the same trigs.\n\n"
         "Scan once; the list is remembered. Double-click a track to open its "
-        "plugin editor. One note per step per track, as the grid stores - but "
+        "window; closing it does not stop the sound. One note per step per track, as the grid stores - but "
         "live playing from the Digitakt below is not limited that way.",
         juce::dontSendNotification);
 
@@ -209,8 +159,7 @@ InstrumentsPanel::~InstrumentsPanel()
 //==============================================================================
 juce::File InstrumentsPanel::settingsFile() const
 {
-    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-              .getChildFile ("digitakt-editor").getChildFile ("plugins.xml");
+    return appFolder().getChildFile ("plugins.xml");
 }
 
 void InstrumentsPanel::loadKnownPlugins()
@@ -247,7 +196,7 @@ void InstrumentsPanel::refresh()
                     + " of 8 loaded, " + juce::String (known.getNumTypes())
                     + " plugin(s) known", juce::dontSendNotification);
     list.updateContent();
-    list.repaint();
+    windowsChanged();
 }
 
 void InstrumentsPanel::paint (juce::Graphics& g) { g.fillAll (bgColour); }
@@ -310,8 +259,16 @@ void InstrumentsPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int 
     const auto name = rack.slotName (row);
     g.setColour (name.isEmpty() ? textDim.withAlpha (0.5f) : textCol);
     g.setFont (juce::FontOptions (12.5f));
-    g.drawText (name.isEmpty() ? "(no instrument)" : name, 52, 0, w - 130, h,
+    g.drawText (name.isEmpty() ? "(no instrument)" : name, 52, 0, w - 220, h,
                 juce::Justification::centredLeft);
+
+    if (const auto& window = editors[(size_t) row])
+    {
+        g.setColour (textCol);
+        g.setFont (juce::FontOptions (10.5f));
+        g.drawText (window->isMinimised() ? "minimised" : "window open", w - 160, 0, 80, h,
+                    juce::Justification::centredRight);
+    }
 
     if (inUse)
     {
@@ -320,6 +277,8 @@ void InstrumentsPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int 
         g.drawText ("has trigs", w - 74, 0, 66, h, juce::Justification::centredRight);
     }
 }
+
+void InstrumentsPanel::selectedRowsChanged (int) { windowsChanged(); }
 
 void InstrumentsPanel::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
 {
@@ -354,9 +313,18 @@ void InstrumentsPanel::assignToSelected()
         juce::AlertWindow::showMessageBoxAsync (
             juce::MessageBoxIconType::InfoIcon, "No plugins known yet",
             "Press 'Scan for plugins...' first.\n\n"
+           #if JUCE_MAC
+            "This build hosts VST3, Audio Units and LV2. The usual places are "
+            "VST3 and Components in /Library/Audio/Plug-Ins, and the same in "
+            "your own Library folder.");
+           #elif JUCE_WINDOWS
+            "This build hosts VST3 and LV2. The usual place for VST3 is "
+            "C:\\Program Files\\Common Files\\VST3.");
+           #else
             "This build hosts VST3 and LV2. On Linux the usual places are "
             "~/.vst3 and /usr/lib/vst3 for VST3, and ~/.lv2 and /usr/lib/lv2 "
             "for LV2.");
+           #endif
         return;
     }
 
@@ -424,10 +392,67 @@ void InstrumentsPanel::clearSelected()
 void InstrumentsPanel::closeEditor (int slot)
 {
     if (slot < 0 || slot >= PluginRack::numSlots) return;
-    if (editors[(size_t) slot] == nullptr) return;
+    auto& window = editors[(size_t) slot];
+    if (window == nullptr) return;
 
     DTK_LOG ("plugin", "closing editor for M" + juce::String (slot + 1));
-    editors[(size_t) slot].reset();
+    positions[(size_t) slot] = window->getPosition();
+    window.reset();
+    windowsChanged();
+}
+
+void InstrumentsPanel::closeAllEditors()
+{
+    for (int i = 0; i < PluginRack::numSlots; ++i) closeEditor (i);
+}
+
+bool InstrumentsPanel::anyEditorOpen() const
+{
+    return std::any_of (editors.begin(), editors.end(), [] (auto& e) { return e != nullptr; });
+}
+
+bool InstrumentsPanel::canToggleEditors() const
+{
+    if (anyEditorOpen()) return true;
+    for (int i = 0; i < PluginRack::numSlots; ++i)
+        if (hidden[(size_t) i] && rack.slotLoaded (i)) return true;
+    return false;
+}
+
+void InstrumentsPanel::toggleAllEditors()
+{
+    if (anyEditorOpen())
+    {
+        for (int i = 0; i < PluginRack::numSlots; ++i)
+            hidden[(size_t) i] = editors[(size_t) i] != nullptr;
+        closeAllEditors();
+        return;
+    }
+    for (int i = 0; i < PluginRack::numSlots; ++i)
+        if (std::exchange (hidden[(size_t) i], false) && rack.slotLoaded (i)) openEditor (i);
+}
+
+void InstrumentsPanel::toggleEditor (int slot)
+{
+    if (slot >= 0 && slot < PluginRack::numSlots)
+        if (auto& window = editors[(size_t) slot]; window != nullptr && ! window->isMinimised())
+        {
+            closeEditor (slot);
+            return;
+        }
+    openEditor (slot);
+}
+
+/** The button and the list say which windows are open. */
+void InstrumentsPanel::windowsChanged()
+{
+    const int slot = list.getSelectedRow();
+    const auto* window = slot >= 0 && slot < PluginRack::numSlots
+                       ? editors[(size_t) slot].get() : nullptr;
+    editorButton.setButtonText (window == nullptr      ? "Open window"
+                              : window->isMinimised() ? "Show window"
+                                                      : "Close window");
+    list.repaint();
 }
 
 void InstrumentsPanel::openEditor (int slot)
@@ -436,36 +461,48 @@ void InstrumentsPanel::openEditor (int slot)
     if (plugin == nullptr)
     {
         if (listener != nullptr)
-            listener->statusMessage ("M" + juce::String (slot + 1)
-                                     + " has no instrument assigned.", true);
+            listener->statusMessage (slot < 0 ? juce::String ("Select a track first.")
+                                              : "M" + juce::String (slot + 1)
+                                                    + " has no instrument assigned.", true);
         return;
     }
     // Reuse the existing window: opening a second one would hand the very
     // same editor object to two owners.
     if (auto& existing = editors[(size_t) slot])
     {
+        existing->setMinimised (false);
         existing->setVisible (true);
         existing->toFront (true);
+        windowsChanged();
         return;
     }
 
     DTK_LOG ("plugin", "opening editor for M" + juce::String (slot + 1)
              + " (" + rack.slotName (slot) + ")");
 
+    const auto title = "M" + juce::String (slot + 1) + " - " + rack.slotName (slot);
+    auto window = std::make_unique<PluginWindow> (*plugin, title,
+                                                  genericEditorToggle.getToggleState(),
+                                                  positions[(size_t) slot]);
+    DTK_LOG ("plugin", title + " editor: " + (window->isNative() ? "native " : "generic ")
+             + juce::String (window->getWidth()) + "x" + juce::String (window->getHeight())
+             + (window->isResizable() ? " resizable" : " fixed size"));
+
+    // Deleting the window from inside its own callback is not safe, so both
+    // are deferred.
     juce::Component::SafePointer<InstrumentsPanel> safe (this);
-    editors[(size_t) slot] = std::make_unique<PluginWindow> (
-        *plugin,
-        "M" + juce::String (slot + 1) + " - " + rack.slotName (slot),
-        genericEditorToggle.getToggleState(),
-        [safe, slot]
-        {
-            // Deleting the window from inside its own callback is not safe, so
-            // it is deferred.
-            juce::MessageManager::callAsync ([safe, slot]
-            {
-                if (auto* self = safe.getComponent()) self->closeEditor (slot);
-            });
-        });
+    window->onClose = [safe, slot]
+    {
+        juce::MessageManager::callAsync ([safe, slot]
+            { if (auto* self = safe.getComponent()) self->closeEditor (slot); });
+    };
+    window->onMinimise = [safe]
+    {
+        juce::MessageManager::callAsync ([safe]
+            { if (auto* self = safe.getComponent()) self->windowsChanged(); });
+    };
+    editors[(size_t) slot] = std::move (window);
+    windowsChanged();
 }
 
 //==============================================================================
