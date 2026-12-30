@@ -509,6 +509,19 @@ target_link_libraries(TestPluginWindow PRIVATE
     juce::juce_audio_processors
     juce::juce_recommended_config_flags)
 
+juce_add_console_app(TestPatternGrid PRODUCT_NAME "TestPatternGrid")
+target_sources(TestPatternGrid PRIVATE Tests/TestPatternGrid.cpp
+    Source/PatternGrid.cpp Source/SamplePool.cpp Source/SampleProcessing.cpp
+    Source/SampleImport.cpp Source/ElektronApi.cpp
+    Source/Groove.cpp Source/DigitaktCore.cpp Source/BlankData.cpp)
+target_include_directories(TestPatternGrid PRIVATE Source)
+target_compile_definitions(TestPatternGrid PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
+target_link_libraries(TestPatternGrid PRIVATE
+    juce::juce_audio_formats
+    juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+
 # Loads one plugin and opens its editor, and nothing else. Used to decide
 # whether a plugin crash has anything to do with this project's own code.
 juce_add_gui_app(dtk-hostcheck PRODUCT_NAME "dtk-hostcheck" NEEDS_CURL FALSE
@@ -564,6 +577,7 @@ add_test(NAME sample_import COMMAND TestSampleImport)
 add_test(NAME engine COMMAND TestEngine)
 add_test(NAME rack COMMAND TestRack)
 add_test(NAME pluginwindow COMMAND TestPluginWindow)
+add_test(NAME patterngrid COMMAND TestPatternGrid)
 add_test(NAME groove COMMAND TestGroove)
 add_test(NAME arrangement COMMAND TestArrangement)
 add_test(NAME groovemidi COMMAND TestGrooveMidi)

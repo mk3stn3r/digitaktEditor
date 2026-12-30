@@ -46,6 +46,105 @@ PatternGrid::PatternGrid()
     extendButton.onClick = [this] { extendToPage(); };
 }
 
+//== a track's own sample =====================================================
+juce::Rectangle<int> PatternGrid::slotBounds (int track) const
+{
+    if (editor == nullptr || track < 0 || track >= editor->numTracks()
+        || ! editor->isAudioTrack (track)) return {};
+    // Its length is written below when it has one of its own.
+    const bool ownLength = trackLength (track) != editor->length();
+    return { 28, rowY (track), labelWidth - 30, ownLength ? rowHeight / 2 + 1 : rowHeight };
+}
+
+int PatternGrid::slotAt (juce::Point<int> p) const
+{
+    if (editor == nullptr || p.y < headerHeight) return -1;
+    const int track = (p.y - headerHeight) / rowHeight;
+    return slotBounds (track).contains (p) ? track : -1;
+}
+
+void PatternGrid::hoverSlot (int track)
+{
+    if (track == hovered) return;
+    repaint (slotBounds (hovered));
+    hovered = track;
+    repaint (slotBounds (hovered));
+    setMouseCursor (track >= 0 ? juce::MouseCursor::PointingHandCursor
+                               : juce::MouseCursor::NormalCursor);
+}
+
+void PatternGrid::mouseMove (const juce::MouseEvent& e) { hoverSlot (slotAt (e.getPosition())); }
+
+juce::String PatternGrid::slotName (int slot) const
+{
+    if (slot == 0) return "no sample";
+    if (pool == nullptr || pool->slot (slot).empty()) return "empty";
+    return pool->slot (slot).name;
+}
+
+juce::String PatternGrid::getTooltip()
+{
+    if (hovered < 0 || editor == nullptr) return {};
+    const int slot = editor->sampleSlot (hovered);
+    return juce::String (dtk::trackLabel (hovered)) + " plays slot " + juce::String (slot)
+         + ": " + slotName (slot) + ". Click to change";
+}
+
+void PatternGrid::setTrackSlot (int track, int slot)
+{
+    if (editor == nullptr || ! editor->isAudioTrack (track)) return;
+    slot = juce::jlimit (0, SamplePool::lastUsableSlot, slot);
+    if (slot == editor->sampleSlot (track)) return;
+    if (listener != nullptr) listener->aboutToEdit();
+    editor->setSampleSlot (track, slot);
+    if (listener != nullptr) { listener->patternEdited();
+                               listener->selectionChanged (selectedTrack, selectedStep); }
+    repaint();
+}
+
+juce::PopupMenu PatternGrid::sampleMenu (int track) const
+{
+    juce::PopupMenu menu;
+    if (editor == nullptr) return menu;
+    const int now = editor->sampleSlot (track);
+    auto add = [&] (juce::PopupMenu& m, int slot)
+        { m.addItem (slot + 1, juce::String (slot) + "   " + slotName (slot), true, slot == now); };
+
+    menu.addSectionHeader ("Sample of " + juce::String (dtk::trackLabel (track)));
+    bool any = false;
+    for (int s = SamplePool::firstUsableSlot; s <= SamplePool::lastUsableSlot; ++s)
+        if (pool != nullptr && ! pool->slot (s).empty()) { add (menu, s); any = true; }
+    if (! any) menu.addItem (-1, "The sample pool is empty", false);
+    menu.addSeparator();
+
+    // Empty ones, too: the Digitakt may well have a sample there.
+    juce::PopupMenu all;
+    for (int first = SamplePool::firstUsableSlot; first <= SamplePool::lastUsableSlot; first += 16)
+    {
+        const int last = juce::jmin (first + 15, SamplePool::lastUsableSlot);
+        juce::PopupMenu part;
+        for (int s = first; s <= last; ++s) add (part, s);
+        all.addSubMenu (juce::String (first) + "-" + juce::String (last), part, true, nullptr,
+                        now >= first && now <= last);
+    }
+    menu.addSubMenu ("All slots", all);
+    menu.addItem (1, "No sample", true, now == 0);
+    return menu;
+}
+
+void PatternGrid::showSampleMenu (int track)
+{
+    sampleMenu (track).showMenuAsync (
+        juce::PopupMenu::Options().withTargetComponent (this)
+            .withTargetScreenArea (localAreaToGlobal (slotBounds (track))),
+        [safe = juce::Component::SafePointer<PatternGrid> (this), track, before = editor] (int result)
+        {
+            // Not if another pattern came up in the meantime.
+            if (safe != nullptr && result > 0 && safe->editor == before)
+                safe->setTrackSlot (track, result - 1);
+        });
+}
+
 void PatternGrid::setPage (int newPage)
 {
     if (editor == nullptr) return;
@@ -288,7 +387,13 @@ void PatternGrid::paint (juce::Graphics& g)
 
         if (audio)
         {
-            g.setColour (textDim.withAlpha (0.8f));
+            const bool over = t == hovered;
+            if (over)
+            {
+                g.setColour (gridLine);
+                g.fillRoundedRectangle (slotBounds (t).toFloat().reduced (0.0f, ownLength ? 0.0f : 6.0f), 3.0f);
+            }
+            g.setColour (over ? textBright : textDim.withAlpha (0.8f));
             g.setFont (juce::FontOptions (10.0f));
             g.drawText (juce::String (editor->sampleSlot (t)),
                         juce::Rectangle<int> (32, rowArea.getY(), 20,
@@ -432,6 +537,7 @@ void PatternGrid::mouseDown (const juce::MouseEvent& e)
         const int track = (e.y - headerHeight) / rowHeight;
         if (track < editor->numTracks()) setSelection (track, selectedStep);
         painting = false;
+        if (const int t = slotAt (e.getPosition()); t >= 0) showSampleMenu (t);
         return;
     }
 
@@ -566,6 +672,9 @@ bool PatternGrid::keyPressed (const juce::KeyPress& key)
         case 'V': bump ("velocity",  1, 0, 127); return true;
         case 'l': bump ("length",   -1, 1, 127); return true;
         case 'L': bump ("length",    1, 1, 127); return true;
+        case 't': case 'T':
+            setTrackSlot (selectedTrack, editor->sampleSlot (selectedTrack) + (ch == 'T' ? 1 : -1));
+            return true;
         case 'p': case 'P':
         {
             // Chance, in steps of 5 %. It lives in the groove, not the dump.

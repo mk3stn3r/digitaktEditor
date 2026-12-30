@@ -75,6 +75,7 @@ MainComponent::MainComponent (Host* h) : host (h)
     gridPage.onResize = [this] { layoutGrid(); };
     grid.setListener (this);
     grid.setGroove (&groove);
+    grid.setPool (&pool);
 
     samplesPanel.setListener (this);
 
@@ -526,7 +527,8 @@ void MainComponent::refreshInspector()
          << "   len " << opt (step.length, "-")
          << "   chance " << juce::String (juce::roundToInt (
                 groove.tracks[(size_t) juce::jlimit (0, 15, t)].probabilityAt (s) * 100.0)) << "%"
-         << "   sample " << opt (step.sampleLock, "-")
+         << "   sample " << opt (step.sampleLock, editor->isAudioTrack (t)
+                                 ? "- (track " + juce::String (editor->sampleSlot (t)) + ")" : juce::String ("-"))
          << "   sound pool " << opt (step.sampleSlot, "-");
 
     inspectorLabel.setText (text, juce::dontSendNotification);

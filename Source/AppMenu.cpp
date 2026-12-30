@@ -43,6 +43,7 @@ namespace
         { "l / L",   "Step length down / up" },
         { "p / P",   "Chance down / up by 5 %" },
         { "s / S",   "Sample lock: previous / next slot" },
+        { "t / T",   "Track's own sample: previous / next slot" },
         { "d",       "Remove the sample lock" },
         { "c",       "Clear the step's own values" },
         { "C",       "Clear the track" },

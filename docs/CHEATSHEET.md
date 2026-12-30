@@ -16,6 +16,7 @@ Click into the grid first. These act on the selected step.
 | `l` / `L` | Note length down / up |
 | `p` / `P` | Chance down / up by 5 % |
 | `s` / `S` | Sample slot for this step: previous / next |
+| `t` / `T` | Sample slot of the whole track: previous / next |
 | `d` | Remove the step's own sample |
 | `c` | Clear the step's note, velocity, length and sample |
 | `C` | Clear the whole track |
@@ -28,6 +29,7 @@ Click into the grid first. These act on the selected step.
 | Drag over steps | Paint or erase trigs |
 | Right-click a step | Chance: 100, 75, 50, 25, 10 % |
 | Click a track name | Select the track |
+| Click the number beside it | Choose the track's sample |
 | `Shift` + change Length | Length of the selected track only |
 | Click a digit, upper / lower half | Pattern number up / down |
 | Wheel over the digits | Pattern number one by one |
@@ -109,7 +111,6 @@ The step grid keys are the same. These come on top or differ.
 
 | Key | What it does |
 |---|---|
-| `t` / `T` | Track's sample slot down / up |
 | `<` / `>` | Track's own length |
 | `#` | Pattern length |
 | `+` / `-` | Tempo |
@@ -151,7 +152,6 @@ The step grid keys, `F5`, `Ctrl+Z`, `Y`, `G`, `L`, `K`, `O` and `Alt+1` … `Alt
 | Key | What it does |
 |---|---|
 | `Ctrl+S` | Save pattern 01–99 |
-| `t` / `T` | Track's sample slot down / up |
 | `<` / `>` | Track's own length |
 | `PgUp` / `PgDn` | Page |
 

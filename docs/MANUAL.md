@@ -38,9 +38,8 @@ You do not need a Digitakt for this. The editor plays through your computer.
    example a kick on slot 1 and a snare on slot 2.
 2. Go back to the **Pattern** tab and click steps in the grid to switch them on.
 3. The small number beside each track name is the slot that track plays. In a
-   new pattern this is slot 1 on every track. To play another sample, select a
-   step and press `S` (with Shift) until its slot number appears in the green
-   strip.
+   new pattern this is slot 1 on every track. Click the number and choose
+   another sample.
 4. Press `F5` to play and `F5` again to stop. You can go on editing while it
    plays.
 5. Click **Save 01**.
@@ -89,6 +88,7 @@ down, the capital (with Shift) goes up:
 | `l` `L` | Length of the note |
 | `p` `P` | Chance, in steps of 5 % |
 | `s` `S` | Which sample slot this step plays |
+| `t` `T` | Which sample slot the whole track plays |
 | `d` | Back to the track's own sample |
 | `c` | Clears the step's own note, velocity, length and sample |
 | `C` | Clears the whole track |
@@ -96,9 +96,12 @@ down, the capital (with Shift) goes up:
 A value set on a step is called a **lock**. A step without locks uses the
 track's values, shown in the step line as "track default".
 
-The track's own sample slot cannot be changed in the window yet. It comes from
-the loaded pattern. In a saved pattern file you can edit it by hand: it is the
-`"sample"` value at the top of each track.
+**A track's own sample** is the small number beside its name. Click it for a list
+of the samples in the pool, or press `t` and `T` for the slot before and after.
+**All slots** in that list also has the empty ones, for samples that are only on
+the Digitakt. Steps with a sample of their own keep it.
+
+![Choosing the sample of a track](images/track-sample.png)
 
 How to read a step:
 
@@ -526,7 +529,6 @@ The keys are the same as in the window, plus a few that replace the mouse:
 
 | Key | What it does |
 |---|---|
-| `t` `T` | The track's own sample slot |
 | `<` `>` | The track's own length |
 | `#` | Pattern length |
 | `+` `-` | Tempo |

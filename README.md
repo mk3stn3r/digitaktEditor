@@ -1267,9 +1267,9 @@ All keys and mouse actions are on the [cheat sheet](docs/CHEATSHEET.md).
 Click or drag to toggle trigs. Blue is a plain trig; amber means it carries a
 note lock. Fill height shows velocity, so dynamics read at a glance without
 opening the inspector. Steps past the pattern length are dimmed. Audio tracks
-show their sample slot next to the label. That slot comes from the pattern (slot
-1 in a new one); there is no control to change it for a whole track yet, only
-per step with `s` / `S`.
+show their sample slot next to the label. Click that
+number to choose another sample for the whole track, or press `t` / `T`. A
+step's own sample (`s` / `S`) goes before it.
 
 | key | action | key | action |
 |---|---|---|---|
@@ -1277,8 +1277,8 @@ per step with `s` / `S`.
 | `n` / `N` | note down / up | `v` / `V` | velocity down / up |
 | `p` / `P` | chance down / up by 5 % | right-click | chance presets |
 | `l` / `L` | length down / up | `c` | clear this step's locks |
-| `s` / `S` | sample slot down / up | `d` | remove the sample lock |
-| `C` | clear track | | |
+| `s` / `S` | sample slot of the step down / up | `d` | remove the sample lock |
+| `t` / `T` | sample slot of the track down / up | `C` | clear track |
 
 ### Uploading samples
 
@@ -1430,6 +1430,7 @@ docs
 | TestEngine | 88 | step timing, voices, track lengths, clock, notes, sound from outside |
 | TestRack | 11 | plugin hosting with stand-in plugins |
 | TestPluginWindow | 20 | the window around an instrument: buttons, size, position |
+| TestPatternGrid | 14 | choosing a track's sample: keys, menu, undo |
 | TestRecorder | 76 | capture, trimming, rate conversion |
 | TestRecordController | 48 | stems, sample rates, settings file |
 | TestApi | 53 | +Drive protocol against a simulated device |
@@ -1439,7 +1440,7 @@ docs
 | TestEmulator | 35 | MIDI, sound, start and end of the emulated Digitakt, when it is listed |
 | TestPlugin | 15 | loads the finished VST3 like a DAW does |
 
-775 checks in total. `./build.sh all --tests` runs all 17 suites; TestSync,
+789 checks in total. `./build.sh all --tests` runs all 18 suites; TestSync,
 TestEmulator and TestPlugin come with the versions they test. The rack tests
 use stand-in plugins that report more than stereo and change channel count
 mid-session, so the hosting bugs that only show up with a real VST are caught

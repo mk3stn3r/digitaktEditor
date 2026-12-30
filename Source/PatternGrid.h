@@ -12,8 +12,10 @@
 
 #include "DigitaktCore.h"
 #include "Groove.h"
+#include "SamplePool.h"
 
-class PatternGrid : public juce::Component
+class PatternGrid : public juce::Component,
+                    public juce::TooltipClient
 {
 public:
     struct Listener
@@ -45,6 +47,17 @@ public:
     /** Per-step probability is editor-only state, so the grid reads it from
         the groove rather than from the pattern. */
     void setGroove (dtk::Groove* g) { groove = g; repaint(); }
+
+    /** Where the names in the sample menu come from. */
+    void setPool (const SamplePool* p) { pool = p; }
+
+    /** The slot a sample track plays wherever a step has none of its own.
+        Goes through the listener, so it can be undone. */
+    void setTrackSlot (int track, int slot);
+    /** The samples to choose from; an item's ID is its slot plus one. */
+    juce::PopupMenu sampleMenu (int track) const;
+    /** Where a track's slot number is, which opens that menu. */
+    juce::Rectangle<int> slotBounds (int track) const;
 
     /** Highlights the step currently sounding, or -1 when stopped. */
     void setPlayhead (int step, int64_t stepsSinceStart = -1)
@@ -88,6 +101,9 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hoverSlot (-1); }
+    juce::String getTooltip() override;
     bool keyPressed (const juce::KeyPress&) override;
 
     /** Height needed to show every track without scrolling. */
@@ -104,6 +120,10 @@ private:
     Cell cellAt (juce::Point<int>) const;
     juce::Rectangle<int> cellBounds (int track, int step) const;
     int trackLength (int track) const;
+    int slotAt (juce::Point<int>) const;
+    void hoverSlot (int track);
+    void showSampleMenu (int track);
+    juce::String slotName (int slot) const;
     void repaintPlayhead();
     int64_t sinceStart = -1;
 
@@ -150,6 +170,8 @@ private:
     int selectedTrack = 0, selectedStep = 0;
     int playhead = -1;
     dtk::Groove* groove = nullptr;
+    const SamplePool* pool = nullptr;
+    int hovered = -1;           // the track whose slot number the mouse is on
     bool dragValue = true;
     bool painting = false;      // a drag that began on a step
 
