@@ -111,6 +111,7 @@ set(DTK_SHARED_SOURCES
     Source/DigitaktMidi.cpp
     Source/DumpRequester.cpp
     Source/ElektronApi.cpp
+    Source/EmulatorLink.cpp
     Source/Groove.cpp
     Source/GrooveMidi.cpp
     Source/LinkSync.cpp
@@ -341,6 +342,11 @@ if(DTK_BUILD_TUI OR DTK_BUILD_WEB)
     add_executable(TestSync Tests/TestSync.cpp Source/Web/HttpServer.cpp)
     target_link_libraries(TestSync PRIVATE dtk_headless)
     add_test(NAME sync COMMAND TestSync)
+
+    # The connection to the emulated Digitakt, with a stand-in at its other end.
+    add_executable(TestEmulator Tests/TestEmulator.cpp)
+    target_link_libraries(TestEmulator PRIVATE dtk_headless)
+    add_test(NAME emulator COMMAND TestEmulator)
 
     # How much of a machine the engine needs, e.g. to try a Raspberry Pi.
     add_executable(dtk-bench EXCLUDE_FROM_ALL Tools/dtk-bench.cpp)

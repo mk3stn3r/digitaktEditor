@@ -61,53 +61,10 @@ MainComponent::MainComponent (Host* h) : host (h)
 
     addAndMakeVisible (outputPortBox);
     addAndMakeVisible (inputPortBox);
-    outputPortBox.onChange = [this]
-    {
-        const int i = outputPortBox.getSelectedItemIndex();
-        if (i >= 0 && i < outputs.size())
-        {
-            midi.closeOutput();
-            if (midi.openOutput (outputs[i].identifier))
-            {
-                samplesPanel.setMidiOutput (midi.rawOutput());
-                requester.setOutput (midi.rawOutput());
-
-                // A background thread is what makes timestamped clock accurate.
-                DTK_LOG ("midi", "output opened: " + outputs[i].name);
-                if (auto* out = midi.rawOutput()) out->startBackgroundThread();
-                midiSink.output.store (midi.rawOutput());
-                remotePanel.setConnected (true, outputs[i].name);
-
-                // Knowing the OS tells us which storage version to write.
-                samplesPanel.identifyDevice();
-
-                // Bulk dumps go over rawmidi, which is the only Linux path
-                // that can report whether 31 KB actually left the machine.
-                // Opening it happens on a worker thread: this enumerates ALSA
-                // cards and opens a hardware port, and nothing that touches a
-                // driver belongs on the thread that draws the UI.
-                openRawPortInBackground();
-            }
-            else
-            {
-                midiSink.output.store (nullptr);
-                midi.closeRawPort();
-                remotePanel.setConnected (false, {});
-                setStatus ("could not open " + outputs[i].name + " for output", true);
-            }
-        }
-    };
-    inputPortBox.onChange = [this]
-    {
-        const int i = inputPortBox.getSelectedItemIndex();
-        if (i >= 0 && i < inputs.size())
-        {
-            midi.closeInput();
-            DTK_LOG ("midi", "opening input: " + inputs[i].name);
-            if (! midi.openInput (inputs[i].identifier))
-                setStatus ("could not open " + inputs[i].name + " for input", true);
-        }
-    };
+    outputPortBox.setTextWhenNothingSelected ("out: none");
+    inputPortBox .setTextWhenNothingSelected ("in: none");
+    outputPortBox.onChange = [this] { openOutputPort (outputPortBox.getSelectedItemIndex()); };
+    inputPortBox.onChange  = [this] { openInputPort (inputPortBox.getSelectedItemIndex()); };
 
     gridViewport.setViewedComponent (&grid, false);
     gridViewport.setScrollBarsShown (true, true);
@@ -140,6 +97,12 @@ MainComponent::MainComponent (Host* h) : host (h)
     poolPanel.setListener (this);
     remotePanel.setListener (this);
     engine.setMidiSink (&midiSink);
+    midi.offerEmulator = host == nullptr;
+    if (host == nullptr)
+    {
+        engine.setExternalAudio (&midi.emulator);
+        midi.emulator.onState = [this] { emulatorChanged(); };
+    }
 
     // Open the default audio device. Two inputs are asked for as well as two
     // outputs, because without them the Digitakt cannot be sampled over USB -
@@ -252,6 +215,8 @@ MainComponent::~MainComponent()
     // and detach the sink before the port it points at is closed.
     if (audioReady && host == nullptr) audioDevices.removeAudioCallback (&engine);
     engine.setMidiSink (nullptr);
+    engine.setExternalAudio (nullptr);
+    midi.emulator.onState = nullptr;
     midiSink.output.store (nullptr);
     engine.stop();
     // Deliberately no rack.clearAll() here: instrumentsPanel owns the editor
@@ -567,10 +532,152 @@ void MainComponent::refreshInspector()
     inspectorLabel.setText (text, juce::dontSendNotification);
 }
 
+void MainComponent::openOutputPort (int i)
+{
+    const bool valid = juce::isPositiveAndBelow (i, outputs.size());
+    const bool emulated = valid && DigitaktMidi::isEmulator (outputs[i]);
+    if (emulated && midi.emulatorOpen()) return;
+
+    // Nothing may go on using the port that is closed here.
+    if (midiPlaying.load()) stopMidiPlayback();
+    midiSink.output.store (nullptr);
+    samplesPanel.setMidiOutput (nullptr);
+    requester.setOutput (nullptr);
+    if (midi.emulatorOpen())            // it was the input, too
+    {
+        midi.closeInput();
+        inputPortBox.setSelectedId (0, juce::dontSendNotification);
+    }
+    midi.closeOutput();
+    midi.closeRawPort();
+    outputPortBox.setSelectedItemIndex (i, juce::dontSendNotification);
+    remotePanel.setConnected (false, {});
+    if (! valid) return;
+
+    if (! midi.openOutput (outputs[i].identifier))
+    {
+        outputPortBox.setSelectedId (0, juce::dontSendNotification);
+        setStatus ("could not open " + outputs[i].name + " for output", true);
+        return;
+    }
+    DTK_LOG ("midi", "output opened: " + outputs[i].name);
+    samplesPanel.setMidiOutput (midi.rawOutput());
+    requester.setOutput (midi.rawOutput());
+    midiSink.output.store (midi.rawOutput());
+    remotePanel.setConnected (true, outputs[i].name);
+
+    if (emulated)       // both directions; emulatorChanged tells the rest
+    {
+        openInputPort (DigitaktMidi::indexOfEmulator (inputs));
+        return;
+    }
+
+    // Knowing the OS tells us which storage version to write.
+    samplesPanel.identifyDevice();
+
+    // Bulk dumps go over rawmidi, which is the only Linux path that can report
+    // whether 31 KB actually left the machine. Opening it happens on a worker
+    // thread: this enumerates ALSA cards and opens a hardware port, and nothing
+    // that touches a driver belongs on the thread that draws the UI.
+    openRawPortInBackground();
+}
+
+void MainComponent::openInputPort (int i)
+{
+    if (! juce::isPositiveAndBelow (i, inputs.size())) return;
+    if (DigitaktMidi::isEmulator (inputs[i]) && ! midi.emulatorOpen())
+    {
+        openOutputPort (DigitaktMidi::indexOfEmulator (outputs));   // comes back here
+        return;
+    }
+    midi.closeInput();
+    inputPortBox.setSelectedItemIndex (i, juce::dontSendNotification);
+    DTK_LOG ("midi", "opening input: " + inputs[i].name);
+    if (! midi.openInput (inputs[i].identifier))
+        setStatus ("could not open " + inputs[i].name + " for input", true);
+}
+
+void MainComponent::toggleEmulator()
+{
+    if (midi.emulatorOpen()) { openOutputPort (-1); return; }
+    refreshMidiPorts();
+    if (const int i = DigitaktMidi::indexOfEmulator (outputs); i >= 0) openOutputPort (i);
+    else if (DigitaktMidi::indexOfDigitakt (outputs) >= 0)
+        setStatus ("A real Digitakt is connected; the emulated one is for when there is none.");
+    else setUpEmulator();
+}
+
+void MainComponent::emulatorChanged()
+{
+    using State = EmulatorLink::State;
+    const auto state = midi.emulator.state();
+    const auto text = midi.emulator.text();
+    if (state == State::starting) setStatus ("Starting the emulated Digitakt... " + text);
+    if (state == State::running)  setStatus ("The emulated Digitakt is running: " + text);
+    if (state == State::failed)   setStatus ("The emulated Digitakt stopped: " + text, true);
+    if (state == State::off)      setStatus ("The emulated Digitakt is off.");
+    if (! midi.emulator.active() && midi.emulatorOpen())
+        openOutputPort (-1);                    // its window was closed
+    commands.commandStatusChanged();
+}
+
+void MainComponent::setUpEmulator()
+{
+    if (emulatorSetup.busy()) { setStatus ("The emulated Digitakt is being set up already."); return; }
+    if (! EmulatorLink::installed())
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Emulated Digitakt",
+           #if JUCE_WINDOWS
+            "The emulated Digitakt can be used from this editor on Linux and macOS only."
+           #else
+            "The emulator is a program of its own and is not installed yet.\n\n"
+            "Close the editor and run this in the folder you built it in:\n\n"
+            "    ./build.sh emulator\n\n"
+            "Then come back here to add the Digitakt's operating system, which is "
+            "Elektron's and which you download from their website."
+           #endif
+            , {}, this);
+        return;
+    }
+    chooser = std::make_unique<juce::FileChooser> ("Choose the Digitakt OS file from elektron.se (.syx)",
+                                                   juce::File::getSpecialLocation (juce::File::userHomeDirectory), "*.syx");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this] (const juce::FileChooser& fc)
+        { if (fc.getResult() != juce::File()) addEmulatorFirmware (fc.getResult(), false); });
+}
+
+void MainComponent::addEmulatorFirmware (const juce::File& syx, bool untested)
+{
+    setStatus ("Setting up the emulated Digitakt - about half a minute...");
+    emulatorSetup.start (syx, untested,
+        [this] (const juce::String& line) { setStatus ("Setting up the emulated Digitakt: " + line); },
+        [this, syx] (int code, const juce::String& all)
+        {
+            if (code == EmulatorSetup::needsYes)
+            {
+                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Emulated Digitakt",
+                    "The emulator's authors have not tried this version of the Digitakt OS. "
+                    "It may work or not; nothing can break by trying. They use version 1.53.\n\nTry it?",
+                    "Try it", "Cancel", this, juce::ModalCallbackFunction::create ([this, syx] (int ok)
+                    { if (ok != 0) addEmulatorFirmware (syx, true); else setStatus ("Not set up."); }));
+                return;
+            }
+            if (code != 0)
+            {
+                setStatus ("The emulated Digitakt could not be set up.", true);
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Emulated Digitakt",
+                    "This file could not be set up:\n\n" + all.trim().getLastCharacters (800), {}, this);
+                return;
+            }
+            refreshMidiPorts();
+            setStatus ("The emulated Digitakt is ready: Tools > Emulated Digitakt, or choose it as MIDI output.");
+        });
+}
+
 void MainComponent::refreshMidiPorts()
 {
-    const auto newOutputs = DigitaktMidi::outputDevices();
-    const auto newInputs  = DigitaktMidi::inputDevices();
+    const auto newOutputs = midi.outputDevices();
+    const auto newInputs  = midi.inputDevices();
 
     auto sameNames = [] (const juce::Array<juce::MidiDeviceInfo>& a,
                          const juce::Array<juce::MidiDeviceInfo>& b)
@@ -600,6 +707,14 @@ void MainComponent::refreshMidiPorts()
     // Pick the Digitakt automatically so the common case needs no setup. Not in
     // a plugin: the DAW, or another instance, may be using the port.
     if (host != nullptr) return;
+    if (midi.emulatorOpen())            // a real one plugged in does not cut it off
+    {
+        outputPortBox.setSelectedItemIndex (DigitaktMidi::indexOfEmulator (outputs), juce::dontSendNotification);
+        inputPortBox .setSelectedItemIndex (DigitaktMidi::indexOfEmulator (inputs),  juce::dontSendNotification);
+        if (DigitaktMidi::indexOfDigitakt (outputs) >= 0)
+            setStatus ("A Digitakt was connected. Choose it at the top to use it instead of the emulated one.");
+        return;
+    }
     const int o = DigitaktMidi::indexOfDigitakt (outputs);
     const int i = DigitaktMidi::indexOfDigitakt (inputs);
     if (o >= 0) outputPortBox.setSelectedItemIndex (o, juce::sendNotification);
@@ -1634,14 +1749,19 @@ void MainComponent::sendToDevice()
         juce::String (twoParts
             ? "A Digitakt pattern holds 64 steps, so this one goes over as two "
               "patterns: steps 1-64 now, then 65-128 into the next slot.\n\n" : "")
-        + "On the Digitakt:\n\n"
-        "  1. SETTINGS > SYSTEM > USB CONFIG = USB MIDI (not Overbridge)\n"
-        "  2. SETTINGS > MIDI CONFIG > PORT CONFIG > INPUT FROM = MIDI+USB\n"
-        "     This one is saved per project and a new project defaults to\n"
-        "     MIDI only, so it is the usual reason WAITING DATA never ends.\n"
-        "  3. SETTINGS > SYSEX DUMP > SYSEX RECEIVE > PATTERN, choose the\n"
-        "     target slot, and check the screen reads WAITING DATA.\n\n"
-        "Back up the target pattern first - this overwrites it.",
+        + (midi.emulatorOpen()
+            ? "In the window of the emulated Digitakt:\n\n"
+              "  SETTINGS > SYSEX DUMP > SYSEX RECEIVE > PATTERN, choose the\n"
+              "  target slot, and check the screen reads WAITING DATA.\n\n"
+              "It arrives over a MIDI cable, which takes about ten seconds.\n\n"
+            : "On the Digitakt:\n\n"
+              "  1. SETTINGS > SYSTEM > USB CONFIG = USB MIDI (not Overbridge)\n"
+              "  2. SETTINGS > MIDI CONFIG > PORT CONFIG > INPUT FROM = MIDI+USB\n"
+              "     This one is saved per project and a new project defaults to\n"
+              "     MIDI only, so it is the usual reason WAITING DATA never ends.\n"
+              "  3. SETTINGS > SYSEX DUMP > SYSEX RECEIVE > PATTERN, choose the\n"
+              "     target slot, and check the screen reads WAITING DATA.\n\n")
+        + "Back up the target pattern first - this overwrites it.",
         "Send", "Cancel", nullptr,
         juce::ModalCallbackFunction::create ([this] (int result)
         {
@@ -2106,7 +2226,7 @@ void MainComponent::stopMidiPlayback()
     setStatus ("Stopped playing into the instrument.");
 }
 
-void MainComponent::MidiPlayer::start (dtk::gmidi::Result r, juce::MidiOutput* out)
+void MainComponent::MidiPlayer::start (dtk::gmidi::Result r, MidiOut* out)
 {
     stopThread (1000);
     rendered = std::move (r);

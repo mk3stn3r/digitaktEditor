@@ -16,6 +16,12 @@ All four:
 
   ./build.sh all
 
+An emulated Digitakt for when none is connected (Linux and macOS; the file is
+Elektron's operating system, from elektron.se; needs python3.12,
+python3.12-venv and python3-tk):
+
+  ./build.sh emulator Digitakt_OS1.53.syx
+
 Manual and cheat sheet as PDF (sudo apt install pandoc chromium):
 
   ./build.sh docs

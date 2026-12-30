@@ -196,6 +196,12 @@ private:
     void refreshHeaderFields();
     void refreshInspector();
     void refreshMidiPorts();
+    void openOutputPort (int index);
+    void openInputPort (int index);
+    void toggleEmulator();
+    void emulatorChanged();
+    void setUpEmulator();
+    void addEmulatorFirmware (const juce::File&, bool untested);
     void refreshAudioOutputName();
 
     /** Everything an undo step has to put back. The pattern travels as its
@@ -327,7 +333,7 @@ private:
     /** Feeds the engine's generated MIDI to the open output port. */
     struct OutputSink : MidiSink
     {
-        std::atomic<juce::MidiOutput*> output { nullptr };
+        std::atomic<MidiOut*> output { nullptr };
         void sendBlock (const juce::MidiBuffer& buffer, double sampleRate) override
         {
             if (auto* o = output.load())
@@ -337,6 +343,7 @@ private:
         }
     };
     OutputSink midiSink;
+    EmulatorSetup emulatorSetup;
 
     // Set while the rawmidi probe is running on a worker thread.
     std::atomic<bool> rawProbeRunning { false };
@@ -352,13 +359,13 @@ private:
         MidiPlayer (MainComponent& o) : juce::Thread ("groove-to-midi"), owner (o) {}
         ~MidiPlayer() override { stopThread (2000); }
 
-        void start (dtk::gmidi::Result r, juce::MidiOutput* out);
+        void start (dtk::gmidi::Result r, MidiOut* out);
         void run() override;
 
     private:
         MainComponent& owner;
         dtk::gmidi::Result rendered;
-        std::atomic<juce::MidiOutput*> output { nullptr };
+        std::atomic<MidiOut*> output { nullptr };
     };
 
     MidiPlayer midiPlayer { *this };

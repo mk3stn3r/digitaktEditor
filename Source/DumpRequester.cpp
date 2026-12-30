@@ -21,7 +21,7 @@ void DumpRequester::start (What w, int slot, int messageType)
     output->sendMessageNow (juce::MidiMessage::createSysExMessage (
         wire.data() + 1, (int) wire.size() - 2));
 
-    startTimer (firstReplyTimeoutMs);
+    startTimer (firstReplyTimeoutMs * (output != nullptr ? output->patience() : 1));
 }
 
 void DumpRequester::requestPattern (int slot)
@@ -127,5 +127,5 @@ void DumpRequester::handleSysEx (const dtk::Bytes& sysex)
             break;
     }
 
-    startTimer (idleTimeoutMs);
+    startTimer (idleTimeoutMs * (output != nullptr ? output->patience() : 1));
 }

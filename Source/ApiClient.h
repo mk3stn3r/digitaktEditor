@@ -16,6 +16,7 @@
 
 #include "ElektronApi.h"
 #include "SampleImport.h"
+#include "MidiOut.h"
 
 class ApiClient : private juce::Timer
 {
@@ -44,7 +45,7 @@ public:
     ApiClient() = default;
     ~ApiClient() override { stopTimer(); }
 
-    void setOutput (juce::MidiOutput* o) { output = o; }
+    void setOutput (MidiOut* o) { output = o; }
     void setListener (Listener* l) { listener = l; }
 
     /** Feed every incoming SysEx message here; non-API messages are ignored. */
@@ -85,7 +86,7 @@ private:
     void sendTransferRequest();
     void failWith (const juce::String& why);
 
-    juce::MidiOutput* output = nullptr;
+    MidiOut* output = nullptr;
     Listener* listener = nullptr;
 
     Op op { Op::none };

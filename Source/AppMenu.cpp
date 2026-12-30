@@ -22,7 +22,7 @@ namespace
         cmdTab = 0x1201,        // + tab index
         cmdPage = 0x1301,       // + page index
 
-        cmdPlay = 0x1401, cmdLoop, cmdFollow, cmdLink, cmdLinkTransport, cmdDownload, cmdReceive, cmdSend, cmdProbe,
+        cmdPlay = 0x1401, cmdLoop, cmdFollow, cmdLink, cmdLinkTransport, cmdDownload, cmdReceive, cmdSend, cmdProbe, cmdEmulator, cmdEmulatorSetup,
 
         cmdMinimise = 0x1501, cmdFullScreen, cmdResetSize, cmdInstruments,
 
@@ -83,7 +83,9 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
         case 3: add ({ cmdPlay, cmdLoop });
                 if (host != nullptr)          add ({ cmdFollow });
                 else if (link.available())    add ({ 0, cmdLink, cmdLinkTransport });
-                add ({ 0, cmdDownload, cmdReceive, cmdSend, cmdProbe }); break;
+                add ({ 0, cmdDownload, cmdReceive, cmdSend, cmdProbe });
+                if (host == nullptr) add ({ 0, cmdEmulator, cmdEmulatorSetup });
+                break;
         case 4: if (host == nullptr) add ({ cmdMinimise, cmdFullScreen });
                 add ({ cmdResetSize, 0, cmdInstruments });
                 break;
@@ -104,7 +106,7 @@ void MainComponent::getAllCommands (juce::Array<juce::CommandID>& ids)
                     cmdResetSize, cmdInstruments, cmdShortcuts, cmdShowLog, cmdAbout });
 
     // Quitting and the window itself are the DAW's business in a plugin.
-    if (host == nullptr) ids.addArray ({ cmdQuit, cmdMinimise, cmdFullScreen });
+    if (host == nullptr) ids.addArray ({ cmdQuit, cmdMinimise, cmdFullScreen, cmdEmulator, cmdEmulatorSetup });
     else                 ids.add (cmdFollow);
     if (host == nullptr && link.available()) ids.addArray ({ cmdLink, cmdLinkTransport });
 }
@@ -156,6 +158,10 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
                             info.setTicked (link.enabled()); return;
         case cmdLinkTransport: set ("Link: Share Play and Stop", 3);
                             info.setTicked (link.startStopSync()); return;
+        case cmdEmulator:   set ("Emulated Digitakt", 3);
+                            info.setTicked (midi.emulatorOpen()); return;
+        case cmdEmulatorSetup: set ("Set Up Emulated Digitakt...", 3);
+                            info.setActive (! midi.emulatorOpen()); return;
         case cmdDownload:   set (requester.isBusy() ? "Stop Download"
                                                     : "Download from Digitakt...", 3, 'd', ctrl); return;
         case cmdReceive:    set (midi.isReceiving() ? "Stop Receiving and Load"
@@ -250,6 +256,8 @@ bool MainComponent::perform (const InvocationInfo& invocation)
         case cmdReceive:    toggleReceive(); return true;
         case cmdSend:       sendToDevice(); return true;
         case cmdProbe:      showProbe(); return true;
+        case cmdEmulator:   toggleEmulator(); return true;
+        case cmdEmulatorSetup: setUpEmulator(); return true;
 
         case cmdMinimise:   if (window != nullptr) window->setMinimised (true); return true;
         case cmdFullScreen:

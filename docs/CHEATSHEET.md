@@ -48,6 +48,7 @@ Click into the grid first. These act on the selected step.
 | `Ctrl+D` | Download from the Digitakt / stop |
 | `Ctrl+R` | Receive from the Digitakt / stop and load |
 | `Ctrl+U` | Send to the Digitakt |
+| Tools > Emulated Digitakt | On / off, when no real one is connected |
 
 ## File
 
@@ -161,3 +162,4 @@ The step grid keys, `F5`, `Ctrl+Z`, `Y`, `G`, `L`, `K`, `O` and `Alt+1` … `Alt
 | `digitakt-tui 5` | Terminal, with pattern 05 |
 | `digitakt-web --open` | Browser version, opens the page |
 | `digitakt-web --lan` | Also for a tablet. No password |
+| `./build.sh emulator FILE.syx` | Installs the emulated Digitakt with that OS |

@@ -11,7 +11,13 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 
 #include "DigitaktCore.h"
+#include "EmulatorLink.h"
+#include "Log.h"
+#include "MidiOut.h"
 #include "RawMidiOut.h"
+
+#include <atomic>
+#include <utility>
 
 //==============================================================================
 /** Sends and receives Elektron dumps over a MIDI port. */
@@ -34,47 +40,89 @@ public:
         virtual void liveMidiReceived (const juce::MidiMessage&) {}
     };
 
-    DigitaktMidi() = default;
-    ~DigitaktMidi() override { closeInput(); closeOutput(); }
+    DigitaktMidi()
+    {
+        emulator.onMidi = [this] (const juce::MidiMessage& m)
+            { if (emulatorIn.load()) handleIncomingMidiMessage (nullptr, m); };
+    }
+    ~DigitaktMidi() override { closeInput(); closeOutput(); emulator.shutdown(); }
 
     void setListener (Listener* l) { listener = l; }
 
     //== ports =================================================================
-    static juce::Array<juce::MidiDeviceInfo> outputDevices()
-        { return juce::MidiOutput::getAvailableDevices(); }
-    static juce::Array<juce::MidiDeviceInfo> inputDevices()
-        { return juce::MidiInput::getAvailableDevices(); }
+    juce::Array<juce::MidiDeviceInfo> outputDevices() const
+        { return withEmulator (juce::MidiOutput::getAvailableDevices()); }
+    juce::Array<juce::MidiDeviceInfo> inputDevices() const
+        { return withEmulator (juce::MidiInput::getAvailableDevices()); }
+
+    /** The emulated Digitakt appears among the ports once it is set up, but
+        not beside a real one, unless it is running already. */
+    static juce::MidiDeviceInfo emulatedDigitakt() { return { "Emulated Digitakt", "digitakt-editor:emulator" }; }
+    static bool isEmulator (const juce::MidiDeviceInfo& d) { return d.identifier == emulatedDigitakt().identifier; }
+    static int indexOfEmulator (const juce::Array<juce::MidiDeviceInfo>& devices)
+    {
+        for (int i = 0; i < devices.size(); ++i) if (isEmulator (devices[i])) return i;
+        return -1;
+    }
+
+    juce::Array<juce::MidiDeviceInfo> withEmulator (juce::Array<juce::MidiDeviceInfo> ports) const
+    {
+        if (! offerEmulator) return ports;
+        if (emulator.active() || (indexOfDigitakt (ports) < 0 && EmulatorLink::ready()))
+            ports.add (emulatedDigitakt());
+        return ports;
+    }
+
+    EmulatorLink emulator;
+    /** Off in a plugin, which is gone as soon as its window closes. */
+    bool offerEmulator = true;
+    /** The output is the emulated one, running or on its way. */
+    bool emulatorOpen() const noexcept { return emulatorOut; }
 
     /** Guesses which port is the Digitakt, so the common case needs no setup. */
     static int indexOfDigitakt (const juce::Array<juce::MidiDeviceInfo>& devices)
     {
         for (int i = 0; i < devices.size(); ++i)
-            if (devices[i].name.containsIgnoreCase ("digitakt")
-             || devices[i].name.containsIgnoreCase ("elektron"))
+            if (! isEmulator (devices[i])       // never started without being asked
+                && (devices[i].name.containsIgnoreCase ("digitakt")
+                    || devices[i].name.containsIgnoreCase ("elektron")))
                 return i;
         return -1;
     }
 
     bool openOutput (const juce::String& identifier)
     {
-        output = juce::MidiOutput::openDevice (identifier);
+        if (identifier == emulatedDigitakt().identifier)
+        {
+            juce::String error;
+            if (! emulator.start (error)) { DTK_LOG ("emulator", error); return false; }
+            emulatorOut = true;
+            output = emulator.createOutput();
+            return true;
+        }
+        output = PortMidiOut::open (identifier);
         return output != nullptr;
     }
 
     bool openInput (const juce::String& identifier)
     {
+        if (identifier == emulatedDigitakt().identifier) { emulatorIn.store (true); return true; }
         input = juce::MidiInput::openDevice (identifier, this);
         if (input != nullptr) { input->start(); return true; }
         return false;
     }
 
-    void closeOutput() { output.reset(); }
-    void closeInput()  { if (input != nullptr) input->stop(); input.reset(); }
+    void closeOutput()
+    {
+        output.reset();
+        if (std::exchange (emulatorOut, false)) emulator.stop();
+    }
+    void closeInput()  { emulatorIn.store (false); if (input != nullptr) input->stop(); input.reset(); }
 
     bool outputOpen() const noexcept { return output != nullptr; }
     /** For the API client, which sends its own messages on the same port. */
-    juce::MidiOutput* rawOutput() const noexcept { return output.get(); }
-    bool inputOpen()  const noexcept { return input  != nullptr; }
+    MidiOut* rawOutput() const noexcept { return output.get(); }
+    bool inputOpen()  const noexcept { return input  != nullptr || emulatorIn.load(); }
 
     //== sending ==============================================================
     /** Sends one dump, preferring the raw MIDI port.
@@ -118,7 +166,8 @@ public:
         output->sendMessageNow (msg);
 
         if (usedPortOut != nullptr)
-            *usedPortOut = "the sequencer port (delivery unconfirmed)";
+            *usedPortOut = emulatorOut ? "the emulated MIDI cable"
+                                       : "the sequencer port (delivery unconfirmed)";
 
         // Deliberately not a claim of success: this path cannot know.
         return true;
@@ -245,7 +294,9 @@ private:
         }
     }
 
-    std::unique_ptr<juce::MidiOutput> output;
+    std::unique_ptr<MidiOut> output;
+    bool emulatorOut = false;
+    std::atomic<bool> emulatorIn { false };
     RawMidiOut rawOut;
     // rawOut is opened on a background thread and used from the
     // message thread, so every touch of it is guarded.

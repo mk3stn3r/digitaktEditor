@@ -806,6 +806,9 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
                        collecting ? &stemBuses : nullptr,
                        2 * numAudioTracks);
 
+    if (auto* e = external.load())
+        e->addTo (outputChannelData, numOutputChannels, numSamples, sampleRate, masterGain);
+
     if (cfg.sendMidiTracks) midiOut.addEvents (trackMidi, 0, -1, 0);
 
     if (! midiOut.isEmpty())

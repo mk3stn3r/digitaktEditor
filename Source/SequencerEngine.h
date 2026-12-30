@@ -189,6 +189,15 @@ public:
     /** Set it before the audio starts, and clear it after it stopped. */
     void setExternalClock (ExternalClock* c) noexcept { clock = c; }
 
+    /** Sound from elsewhere that joins the master, such as the emulated
+        Digitakt. addTo runs on the audio thread. */
+    struct ExternalAudio
+    {
+        virtual ~ExternalAudio() = default;
+        virtual void addTo (float* const* out, int channels, int samples, double rate, float gain) = 0;
+    };
+    void setExternalAudio (ExternalAudio* a) noexcept { external.store (a); }
+
     /** Audio thread, straight before the callback: notes to play now. Channels
         1-8 play the sample tracks (60 is the original pitch), channels 9-16 go
         to the instruments on M1-M8. */
@@ -290,6 +299,7 @@ private:
 
     Snapshot snapshots[numSnapshots];
     std::atomic<int> liveSnapshot { 0 };
+    std::atomic<ExternalAudio*> external { nullptr };
     std::atomic<bool> newAudioThread { false };   // set only for a real sound card
     std::atomic<int> queuedSnapshot { -1 };
     std::atomic<bool> queued { false };

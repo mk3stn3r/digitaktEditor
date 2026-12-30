@@ -1417,6 +1417,28 @@ int main()
                "changing pattern starts every track from step 1 again");
     }
 
+    // The emulated Digitakt's sound.
+    {
+        struct Steady : SequencerEngine::ExternalAudio
+        {
+            void addTo (float* const* out, int channels, int samples, double, float g) override
+                { for (int c = 0; c < channels; ++c) for (int i = 0; i < samples; ++i) out[c][i] += 0.5f * g; }
+        } steady;
+        SamplePool pool;
+        PluginRack rack;
+        SequencerEngine engine (pool, rack);
+        engine.audioDeviceAboutToStart (nullptr);
+        engine.setGain (0.5f);
+        engine.setExternalAudio (&steady);
+        CollectingTap tap;
+        engine.setAudioTap (&tap);
+        const auto out = render (engine, 1024);
+        check (std::abs (out[1000] - 0.25f) < 1e-6f, "sound from outside plays, also while stopped, at the master volume");
+        check (tap.master.size() >= 1000 && std::abs (tap.master[900] - 0.25f) < 1e-6f, "and is recorded with the master");
+        engine.setExternalAudio (nullptr);
+        engine.setAudioTap (nullptr);
+    }
+
     std::cout << "\n" << (checks - failures) << "/" << checks << " passed\n";
     return failures ? 1 : 0;
 }

@@ -24,6 +24,8 @@ namespace
 Session::Session()
 {
     engine.setMidiSink (&sink);
+    engine.setExternalAudio (&midi.emulator);
+    midi.emulator.onState = [this] { emulatorChanged(); };
     midi.setListener (this);
     requester.setListener (this);
 
@@ -40,6 +42,7 @@ Session::~Session()
 {
     if (audioOpen) devices.removeAudioCallback (&engine);
     engine.setMidiSink (nullptr);
+    engine.setExternalAudio (nullptr);
     sink.output.store (nullptr);
     midi.setListener (nullptr);
     requester.setListener (nullptr);
@@ -551,11 +554,17 @@ bool Session::loadSample (int slot, const juce::File& file)
 //== Digitakt ==================================================================
 void Session::refreshPorts()
 {
-    const auto newOut = DigitaktMidi::outputDevices(), newIn = DigitaktMidi::inputDevices();
+    const auto newOut = midi.outputDevices(), newIn = midi.inputDevices();
     if (newOut == outputs && newIn == inputs) return;
 
     outputs = newOut;
     inputs = newIn;
+    if (midi.emulatorOpen())            // a real one plugged in does not cut it off
+    {
+        outputIndex = DigitaktMidi::indexOfEmulator (outputs);
+        inputIndex = DigitaktMidi::indexOfEmulator (inputs);
+        return;
+    }
     outputIndex = inputIndex = -1;
     sink.output.store (nullptr);
     requester.setOutput (nullptr);
@@ -566,8 +575,28 @@ void Session::refreshPorts()
     if (const int i = DigitaktMidi::indexOfDigitakt (inputs);  i >= 0) openInput (i);
 }
 
+void Session::emulatorChanged()
+{
+    using State = EmulatorLink::State;
+    const auto state = midi.emulator.state();
+    const auto text = midi.emulator.text();
+    if (state == State::starting) say ("Starting the emulated Digitakt... " + text);
+    if (state == State::running)  say ("The emulated Digitakt is running: " + text);
+    if (state == State::failed)   say ("The emulated Digitakt stopped: " + text, true);
+    if (state == State::off)      say ("The emulated Digitakt is off.");
+    if (! midi.emulator.active() && midi.emulatorOpen())     // its window was closed
+    {
+        openInput (-1);
+        openOutput (-1);
+    }
+}
+
 void Session::openOutput (int index)
 {
+    const bool emulator = juce::isPositiveAndBelow (index, outputs.size())
+                       && DigitaktMidi::isEmulator (outputs[index]);
+    if (emulator && midi.emulatorOpen()) return;
+    if (midi.emulatorOpen()) openInput (-1);
     sink.output.store (nullptr);
     requester.setOutput (nullptr);
     midi.closeOutput();
@@ -578,9 +607,13 @@ void Session::openOutput (int index)
         { say ("Could not open " + outputs[index].name, true); return; }
 
     outputIndex = index;
-    if (auto* o = midi.rawOutput()) o->startBackgroundThread();
     sink.output.store (midi.rawOutput());
     requester.setOutput (midi.rawOutput());
+    if (emulator)                       // both directions, and its sound here
+    {
+        openInput (DigitaktMidi::indexOfEmulator (inputs));
+        return;
+    }
     // Dumps are too big for the sequencer port to confirm, so they get their own.
     if (outputs[index].name.containsIgnoreCase ("digitakt")
         || outputs[index].name.containsIgnoreCase ("elektron"))
@@ -593,6 +626,12 @@ void Session::openOutput (int index)
 
 void Session::openInput (int index)
 {
+    if (juce::isPositiveAndBelow (index, inputs.size()) && DigitaktMidi::isEmulator (inputs[index])
+        && ! midi.emulatorOpen())
+    {
+        openOutput (DigitaktMidi::indexOfEmulator (outputs));       // comes back here
+        return;
+    }
     midi.closeInput();
     inputIndex = -1;
     if (! juce::isPositiveAndBelow (index, inputs.size())) return;

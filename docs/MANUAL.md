@@ -401,6 +401,39 @@ track lengths.
 **Tools > Probe** compares the current pattern with a `.syx` file and lists
 every difference. It is mainly a tool for finding out how the format works.
 
+### Without one: the emulated Digitakt
+
+When no Digitakt is connected, you can work standalone or with an emulated one
+(Linux and macOS). It is a separate program that runs the Digitakt's own
+operating system, with a window that has all the keys. You supply the operating
+system, a `.syx` file from elektron.se.
+
+**Once:**
+
+1. Run `./build.sh emulator` in the folder you built the editor in.
+2. In the editor, choose **Tools > Set Up Emulated Digitakt...** and pick the
+   file. This takes about half a minute. Version 1.53 is the one its authors
+   use; for another one the editor asks first.
+
+Without the window version, do both with
+`./build.sh emulator Digitakt_OS1.53.syx`.
+
+**From then on:** choose **Emulated Digitakt** as MIDI output, or **Tools >
+Emulated Digitakt**. Its window opens and its sound comes out of the editor.
+Close its window to go back to working standalone.
+
+Send, receive, download and remote control are used as described here. What
+differs:
+
+- A pattern takes about ten seconds, as over a MIDI cable.
+- `USB CONFIG` does not matter, and `INPUT FROM` can stay at MIDI.
+- The factory samples are missing. Add WAV files with **LOAD SAMPLES** in its
+  window. The **+Drive samples** tab may get no answer.
+- It cannot sample, and it needs a desktop computer. A Raspberry Pi is too slow.
+
+It is offered only while no real Digitakt is connected. It was tested without
+Elektron's operating system, so treat it as an experiment.
+
 ## 13. Remote control
 
 The Digitakt can play along live while you edit, without sending any pattern.
@@ -613,6 +646,8 @@ The plugin is the exception. A DAW project keeps every row of this table.
 | Crackling | Choose a larger buffer in the settings. On a Raspberry Pi see chapter 22 |
 | Digitakt not in the port list | Check the USB cable and `USB CONFIG`. The list updates by itself |
 | Digitakt stays at WAITING DATA | `INPUT FROM` must be MIDI+USB, in this project. The README has a section on this |
+| The emulated Digitakt is not in the list | A real one is connected, or the setup is not done: **Tools > Set Up Emulated Digitakt...** |
+| The emulated Digitakt stops or stutters | Close other programs. Its log is `emulator/data/bridge.log` beside the settings |
 | Download gets no answer | `OUTPUT TO` must include USB. Otherwise use Receive |
 | A shortcut does nothing | Click into the grid first. In a text field the letters are typed instead |
 | The program crashes with a plugin | Use **Generic parameter editor**. The README explains how to find the cause |

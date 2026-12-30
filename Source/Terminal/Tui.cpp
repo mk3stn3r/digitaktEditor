@@ -936,8 +936,10 @@ void Tui::editSettings()
             message ("Audio", problem, true);
 
     session.engine.setGain (juce::Decibels::decibelsToGain ((float) -juce::jlimit (0.0, 60.0, i[3].value.getDoubleValue()), -60.0f));
+    // Choosing the emulated Digitakt as output chooses the input as well.
+    const bool newInput = i[5].index - 1 != session.inputIndex;
     if (i[4].index - 1 != session.outputIndex) session.openOutput (i[4].index - 1);
-    if (i[5].index - 1 != session.inputIndex)  session.openInput (i[5].index - 1);
+    if (newInput) session.openInput (i[5].index - 1);
     session.sound.exportRate = exportRates[i[6].index].getIntValue();
     session.sound.wavBits = SoundSettings::bitDepths[i[7].index];
     session.saveSettings();

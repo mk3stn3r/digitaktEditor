@@ -9,6 +9,9 @@
 #   ./build.sh vsti          VST3 instrument     -> dist/Digitakt Pattern Editor.vst3
 #   ./build.sh all           all four programs
 #   ./build.sh bench         measures this machine -> dist/dtk-bench
+#   ./build.sh emulator [Digitakt_OS1.53.syx]
+#                            an emulated Digitakt for when none is connected; the
+#                            file is Elektron's operating system, from their site
 #   ./build.sh docs          manual, cheat sheet -> docs/MANUAL.pdf, docs/CHEATSHEET.pdf
 #
 #   --clean      start over instead of building only what changed
@@ -25,6 +28,11 @@ set -e
 cd "$(dirname "$0")"
 
 usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; }
+
+if [ "$1" = emulator ]; then
+    shift
+    exec Tools/emulator/install.sh "$@"
+fi
 
 what="" docs=no clean=no install=no tests=OFF jobs="" universal=no
 os=$(uname -s)

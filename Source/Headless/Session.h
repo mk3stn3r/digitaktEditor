@@ -115,6 +115,7 @@ public:
     void refreshPorts();
     void openOutput (int index);
     void openInput (int index);
+    void emulatorChanged();
     void requestPattern (int slot);
     void requestProject();
     bool downloading() const { return requester.isBusy(); }
@@ -143,7 +144,7 @@ private:
     };
     struct Sink : MidiSink
     {
-        std::atomic<juce::MidiOutput*> output { nullptr };
+        std::atomic<MidiOut*> output { nullptr };
         void sendBlock (const juce::MidiBuffer& b, double rate) override
         {
             if (auto* o = output.load())

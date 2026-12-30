@@ -67,6 +67,9 @@ has and has not been tried there.
 - Browse the +Drive, upload and download samples, assign them to slots.
 - **Remote control**: the editor as clock, playing the Digitakt's own samples.
 - Play the groove into the Digitakt's live recording, as micro timing.
+- **Emulated Digitakt** for when none is connected: it appears among the MIDI
+  ports, takes patterns and notes like a real one, and plays through the
+  editor. Linux and macOS; you supply Elektron's OS file.
 - **OS update** tab that checks the file before sending. Not tested with a real
   OS file or instrument.
 
@@ -488,6 +491,61 @@ import, and talking to the Digitakt - and pressing Play says so.
 The audio thread never touches the pattern data. Edits are published as a small
 plain-data snapshot into a ring of buffers with an atomic index, so you can edit
 while it plays without locks, allocation or dropouts.
+
+---
+
+## The emulated Digitakt
+
+With no Digitakt connected there are two ways to work: standalone, as above, or
+with an emulated one. [digiemu](https://github.com/orwell68/digiemumac) runs the
+Digitakt's own operating system in a program of its own. The editor starts it,
+connects a MIDI cable to it, and plays its sound.
+
+```bash
+./build.sh emulator                        # installs it, once
+./build.sh emulator Digitakt_OS1.53.syx    # the same, and sets up that OS
+```
+
+**The operating system is Elektron's and is not included.** Download it from the
+Digitakt's support page on elektron.se. In the window, **Tools > Set Up Emulated
+Digitakt...** does the second step as well. digiemu's authors use OS 1.53. Other
+versions, 1.52 among them, are untested there, and the setup asks before trying
+one.
+
+Then **Emulated Digitakt** is in the list of MIDI outputs, in the window, the
+terminal and the browser. Choosing it starts it and connects both directions.
+**Tools > Emulated Digitakt** switches it on and off, and closing its window
+switches it off too. It is only offered while no real Digitakt is connected. If
+you plug one in while the emulated one runs, that one goes on until you choose
+the other.
+
+| | |
+|---|---|
+| Works like on the real one | Send, Receive, Download, remote control, notes and clock both ways |
+| Sound | joins the editor's master, so it can be recorded to a file and sampled |
+| Speed of the cable | that of a MIDI cable, not USB: a pattern takes about ten seconds |
+| Samples | the factory samples are missing. **LOAD SAMPLES** in its window adds WAV files |
+| +Drive samples tab | made for USB, so it may get no answer here |
+| Sampling into it, Overbridge, OS update | not there |
+| Needs | Python 3.12, a desktop computer's processor (a Raspberry Pi is too slow) and Linux or macOS |
+| In the VSTi | not offered |
+
+Where there is no display, it runs without its window and is played over MIDI
+only. It keeps its projects between sessions. Everything it has is in
+`~/.config/digitakt-editor/emulator` (macOS: `~/Library/Application
+Support/digitakt-editor/emulator`); delete that folder to remove it. Its log is
+`data/bridge.log` in there.
+
+**What was tested:** the whole path from the editor to the processor's MIDI port
+and back, with digiemu's own processor, timers and window, but with a small test
+program in place of Elektron's OS, which was not available here. Whether the real
+OS takes a pattern over this port has not been tried.
+
+digiemu has no MIDI. `Tools/emulator/midi_port.py` adds the Digitakt's serial
+MIDI port to it from the outside; `bridge.py` beside it is the connection to the
+editor. digiemu itself is not changed. If notes or dumps get lost, or to try a
+faster cable, set `DIGITAKT_MIDI_SPEED` (1 is a MIDI cable) before starting the
+editor.
 
 ---
 
@@ -977,6 +1035,7 @@ Digitakt storage versions round-trip byte-for-byte, enforced by the tests.
 ./build.sh vsti      # the VST3 instrument
 ./build.sh all       # all four
 ./build.sh bench     # a test of how much of this machine it needs
+./build.sh emulator  # an emulated Digitakt, see above
 ./build.sh docs      # the manual and the cheat sheet as PDF
 ```
 
@@ -1133,7 +1192,7 @@ The switches are `DTK_BUILD_X11` (on), `DTK_BUILD_TUI`, `DTK_BUILD_WEB`,
 | **File** | New, Open, Save, Save As, Save as Pattern NN, Import MIDI, Export MIDI, Export WAV, Settings (`Ctrl+,`), Quit |
 | **Edit** | Undo, Redo, Groove |
 | **View** | The eight tabs (`Ctrl+1` to `Ctrl+8`) and the four step pages (`Alt+1` to `Alt+4`) |
-| **Tools** | Play (`F5`), Loop, Ableton Link (`Ctrl+K`), Download, Receive, Send, Probe |
+| **Tools** | Play (`F5`), Loop, Ableton Link (`Ctrl+K`), Download, Receive, Send, Probe, Emulated Digitakt |
 | **Window** | Minimise, Full Screen (`F11`), Default Size |
 | **Help** | Keyboard Shortcuts (`F1`), Show Log File, About |
 
@@ -1319,6 +1378,8 @@ Digitakt
   ElektronApi          +Drive protocol: folders, file transfer (no JUCE)
   ApiClient            requests, timeouts, upload queue
   SampleImport         audio file to mono 48 kHz to +Drive format
+  MidiOut.h            a MIDI port, or the emulated Digitakt in its place
+  EmulatorLink         the emulated Digitakt: starting it, MIDI, sound
   Firmware             checks an OS file before it is sent (no JUCE)
 
 Window and VSTi
@@ -1349,6 +1410,7 @@ Tools
   dtk-hostcheck        loads one plugin and nothing else, to isolate crashes
   dtk-bench            how much of this machine the engine takes
   build-docs.sh        makes the manual and cheat sheet PDFs
+  emulator/            install.sh, bridge.py, midi_port.py and their tests
   debug-plugin.sh      runs a plugin under gdb and reports the fault
 
 docs
@@ -1365,7 +1427,7 @@ docs
 | TestGroove | 55 | groove maths, sidecar, undo |
 | TestGrooveMidi | 71 | MIDI export and micro timing |
 | TestArrangement | 93 | shaping, chain, phrase lanes, rendering |
-| TestEngine | 86 | step timing, voices, track lengths, clock, notes |
+| TestEngine | 88 | step timing, voices, track lengths, clock, notes, sound from outside |
 | TestRack | 11 | plugin hosting with stand-in plugins |
 | TestPluginWindow | 20 | the window around an instrument: buttons, size, position |
 | TestRecorder | 76 | capture, trimming, rate conversion |
@@ -1374,10 +1436,11 @@ docs
 | TestSampleImport | 15 | downmix, resampling, header |
 | TestFirmware | 46 | OS file check |
 | TestSync | 43 | following a DAW, notes from it, two Link programs, web access rules |
+| TestEmulator | 35 | MIDI, sound, start and end of the emulated Digitakt, when it is listed |
 | TestPlugin | 15 | loads the finished VST3 like a DAW does |
 
-738 checks in total. `./build.sh all --tests` runs all 16 suites; TestSync and
-TestPlugin come with the versions they test. The rack tests
+775 checks in total. `./build.sh all --tests` runs all 17 suites; TestSync,
+TestEmulator and TestPlugin come with the versions they test. The rack tests
 use stand-in plugins that report more than stereo and change channel count
 mid-session, so the hosting bugs that only show up with a real VST are caught
 without one installed. The engine
@@ -1393,6 +1456,9 @@ and no other, audio-track trigs never leak into the rack, and MIDI trigs with
 nothing loaded stay silent instead of crashing. Live input is checked the same
 way: channel 9 reaches M1 for notes and CC alike, a channel below the base is
 ignored rather than wrapped, and the two audio mutes are independent.
+
+The emulator's side has tests of its own in Tools/emulator (`test_midi_port.py`,
+`test_bridge.py`), which run real ColdFire code on digiemu's processor.
 
 The earlier Python package is a separate download, for scripting and batch work —
 its `--map` option for custom MIDI channel routing has no GUI equivalent yet.
@@ -1631,6 +1697,12 @@ raw MIDI hw:2,0,0" now means something.
 Format knowledge, offset tables and blank pattern data are Mark Lentczner's
 work in [elk-herd](https://github.com/mzero/elk-herd), BSD 2-Clause,
 © 2017–2025. This port carries the same licence. Not affiliated with Elektron.
+
+The emulated Digitakt is [digiemu](https://github.com/irpina/digiemu) in the
+version of [orwell68](https://github.com/orwell68/digiemumac), GPLv2 or later,
+based on [digikit](https://github.com/m-dwyer/digikit). It is downloaded by
+`./build.sh emulator` and runs as a program of its own. The files in
+Tools/emulator carry its licence.
 
 The other parts have licences of their own: JUCE is AGPLv3 (or commercial) and
 Ableton Link is GPLv2 or later. Building and using the programs for yourself

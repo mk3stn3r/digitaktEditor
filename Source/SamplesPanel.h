@@ -30,7 +30,7 @@ public:
     ~SamplesPanel() override;
 
     void setListener (Listener* l) { listener = l; }
-    void setMidiOutput (juce::MidiOutput* o) { api.setOutput (o); }
+    void setMidiOutput (MidiOut* o) { api.setOutput (o); }
     void handleIncomingSysEx (const dtk::Bytes& b) { api.handleIncomingSysEx (b); }
 
     /** So the slot chooser can show what is already in the project pool. */

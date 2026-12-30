@@ -17,6 +17,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 
 #include "DigitaktCore.h"
+#include "MidiOut.h"
 
 class DumpRequester : private juce::Timer
 {
@@ -31,7 +32,7 @@ public:
 
     enum class What { pattern, projectSettings, wholeProject };
 
-    void setOutput (juce::MidiOutput* o) { output = o; }
+    void setOutput (MidiOut* o) { output = o; }
     void setListener (Listener* l) { listener = l; }
 
     bool isBusy() const noexcept { return busy; }
@@ -56,7 +57,7 @@ private:
     void finish();
     void fail (const juce::String& why);
 
-    juce::MidiOutput* output = nullptr;
+    MidiOut* output = nullptr;
     Listener* listener = nullptr;
 
     bool busy = false;
