@@ -17,7 +17,7 @@ namespace
     {
         if (bytes < 1024) return juce::String (bytes) + " B";
         if (bytes < 1024 * 1024) return juce::String (bytes / 1024) + " KB";
-        return juce::String (bytes / (1024.0 * 1024.0), 1) + " MB";
+        return juce::String ((double) bytes / (1024.0 * 1024.0), 1) + " MB";
     }
 }
 

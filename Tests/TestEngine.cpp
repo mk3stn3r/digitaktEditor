@@ -557,6 +557,46 @@ int main()
 
         check (sink.count (isNoteOff) >= 2, "every note is released");
 
+        // An instrument that comes in the middle starts with the next pass.
+        cfg.enabled = false;
+        engine.setRemoteConfig (cfg);
+        sink.clear();
+        render (engine, stepSamples * 4, 512, &sink);
+        check (sink.events.empty(), "switched off, nothing goes out");
+        cfg.enabled = true;
+        engine.setRemoteConfig (cfg);
+        render (engine, stepSamples * 2, 512, &sink);
+        check (sink.count (isStart) == 0 && sink.count (isClock) > 0, "switched on in the middle it gets the clock first");
+        render (engine, stepSamples * 16, 512, &sink);
+        bool together = false;
+        double started = -1.0;
+        for (const auto& e : sink.events)
+        {
+            if (e.message.isMidiStart()) started = e.seconds;
+            if (e.message.isNoteOn() && e.message.getChannel() == 1) together = started >= 0.0 && std::abs (e.seconds - started) < 0.0001;
+        }
+        check (sink.count (isStart) == 1 && together, "and its start with the first step");
+
+        // The tempo is there before anything plays.
+        engine.stop();
+        render (engine, 512, 512, &sink);
+        sink.clear();
+        render (engine, 48000, 512, &sink);
+        check (sink.events.empty(), "no clock while it is stopped");
+        cfg.clockWhenStopped = true;
+        engine.setRemoteConfig (cfg);
+        render (engine, 48000, 512, &sink);
+        check (std::abs (sink.count (isClock) - 48) <= 1 && sink.count (isStart) == 0, "unless that is wanted: 48 a second at 120");
+        sink.clear();
+        engine.start();
+        render (engine, stepSamples * 16 - 200, 512, &sink);
+        check (sink.count (isStart) == 1 && std::abs (sink.count (isClock) - 96) <= 1, "and a start as ever");
+        cfg.clockWhenStopped = false;
+        engine.setRemoteConfig (cfg);
+        engine.stop();
+        render (engine, 512, 512, &sink);
+        sink.clear();
+
         sink.clear();
         engine.stop();
         render (engine, 2048, 512, &sink);

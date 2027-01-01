@@ -1,5 +1,9 @@
 #include "Console.h"
 
+#include <iostream>
+
+#include "../Digiemu/EmulatedDigitakt.h"
+
 #include <juce_events/juce_events.h>
 
 #include <csignal>
@@ -22,22 +26,22 @@ namespace console
 #if JUCE_WINDOWS
  namespace sys
  {
-     int dup (int f)                             { return ::_dup (f); }
-     int dup2 (int from, int to)                 { return ::_dup2 (from, to); }
-     int isatty (int f)                          { return ::_isatty (f); }
-     int openNull()                              { return ::_open ("NUL", _O_WRONLY); }
-     void close (int f)                          { ::_close (f); }
-     void write (int f, const char* d, size_t n) { ::_write (f, d, (unsigned int) n); }
+     static int dup (int f)                             { return ::_dup (f); }
+     static int dup2 (int from, int to)                 { return ::_dup2 (from, to); }
+     static int isatty (int f)                          { return ::_isatty (f); }
+     static int openNull()                              { return ::_open ("NUL", _O_WRONLY); }
+     static void close (int f)                          { ::_close (f); }
+     static void write (int f, const char* d, size_t n) { ::_write (f, d, (unsigned int) n); }
  }
 #else
  namespace sys
  {
-     int dup (int f)                             { return ::dup (f); }
-     int dup2 (int from, int to)                 { return ::dup2 (from, to); }
-     int isatty (int f)                          { return ::isatty (f); }
-     int openNull()                              { return ::open ("/dev/null", O_WRONLY); }
-     void close (int f)                          { ::close (f); }
-     void write (int f, const char* d, size_t n) { juce::ignoreUnused (::write (f, d, n)); }
+     static int dup (int f)                             { return ::dup (f); }
+     static int dup2 (int from, int to)                 { return ::dup2 (from, to); }
+     static int isatty (int f)                          { return ::isatty (f); }
+     static int openNull()                              { return ::open ("/dev/null", O_WRONLY); }
+     static void close (int f)                          { ::close (f); }
+     static void write (int f, const char* d, size_t n) { juce::ignoreUnused (::write (f, d, n)); }
  }
 #endif
 
@@ -52,6 +56,24 @@ juce::StringArray arguments (int argc, char** argv)
     for (int i = 1; i < argc; ++i) a.add (juce::CharPointer_UTF8 (argv[i]));
     return a;
    #endif
+}
+
+int addDigitaktOs (const juce::String& path)
+{
+    auto f = juce::File::getCurrentWorkingDirectory().getChildFile (path);
+    if (f.isDirectory())
+    {
+        // The same as File > Settings > Emulator in the window.
+        EmulatedDigitakt::setOsFolder (f);
+        const auto all = EmulatedDigitakt::findOs (f);
+        if (all.empty()) { std::cerr << "There is no Digitakt OS file in " << path << "\n"; return 2; }
+        f = all.front().file;
+        std::cout << "Digitakt OS " << all.front().version << "\n";
+    }
+    if (! f.existsAsFile()) { std::cerr << "There is no file " << path << "\n"; return 2; }
+    if (const auto r = EmulatedDigitakt::addOs (f); r.failed()) { std::cerr << r.getErrorMessage() << "\n"; return 1; }
+    std::cout << "Ready. Choose \"Emulated Digitakt\" as MIDI output; the first start takes a few seconds longer.\n";
+    return 0;
 }
 
 void useUtf8()

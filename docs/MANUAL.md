@@ -153,9 +153,15 @@ This makes multirhythms: a hi-hat of 12 steps over a kick of 16, for example.
 The length appears in orange beside the track, and an orange line marks where
 it starts over. Give the track the pattern's length again to undo this.
 
-Track lengths are **not sent** with the pattern. Set them on the Digitakt
-itself: [FUNC] + [PAGE], then [FUNC] + [YES] for PER TRACK mode, with M.LEN at
-INF.
+**Edit > Restart All Tracks** makes all tracks start over together every 16 to
+256 steps. The Digitakt calls this M.LEN.
+
+Track lengths are part of the pattern when you send, receive or download it, or
+save it as `.syx`. On the Digitakt you find them with [FUNC] + [PAGE]. Only
+patterns of more than 64 steps go over without them.
+
+If a pattern's SCALE on the Digitakt is not 1x, the status line says so: the
+editor always plays at 1x.
 
 ## 5. Patterns 01–99 and saving
 
@@ -396,8 +402,8 @@ A pattern longer than 64 steps goes over in two parts, into two slots next to
 each other. To chain them on the Digitakt, hold [PTN], press and keep holding
 the first pattern's [TRIG] key, then press the second's.
 
-What a sent pattern does **not** contain: swing, shift, chance, cut groups and
-track lengths.
+What a sent pattern does **not** contain: swing, shift, chance and cut
+groups. Track lengths go along in patterns of up to 64 steps.
 
 ### Comparing
 
@@ -406,36 +412,89 @@ every difference. It is mainly a tool for finding out how the format works.
 
 ### Without one: the emulated Digitakt
 
-When no Digitakt is connected, you can work standalone or with an emulated one
-(Linux and macOS). It is a separate program that runs the Digitakt's own
-operating system, with a window that has all the keys. You supply the operating
-system, a `.syx` file from elektron.se.
+When no Digitakt is connected, you can work standalone or with an emulated one.
+It is part of the editor and runs the Digitakt's own operating system. You
+supply that: a `.syx` file from the Digitakt's page on elektron.se. Versions 1.53
+and 1.54 were tried.
 
-**Once:**
+Put the file into a folder of your choice and name that folder under **File >
+Settings... > Emulator**. If there are several versions in it, pick one from the
+list. Then choose **Tools > Emulated Digitakt**. (Without a folder, it asks for
+the file the first time.) Its front opens with the display and all keys, and its
+sound comes out of the editor. Close it to go back to working standalone. Your projects stay.
 
-1. Run `./build.sh emulator` in the folder you built the editor in.
-2. In the editor, choose **Tools > Set Up Emulated Digitakt...** and pick the
-   file. This takes about half a minute. Version 1.53 is the one its authors
-   use; for another one the editor asks first.
+| On its front | |
+|---|---|
+| Turn a knob | Drag it up or down, or scroll |
+| Press a knob | Click it |
+| Hold a key, as in FUNC + PLAY | Hold `F` on your keyboard and click PLAY. Or shift-click FUNC, click PLAY, and let go with `Esc` |
+| Lock a parameter on step 4 | Hold `4`, then drag a knob |
 
-Without the window version, do both with
-`./build.sh emulator Digitakt_OS1.53.syx`.
+Your keyboard works as soon as its window is in front. The letters are on the
+keys of the front:
 
-**From then on:** choose **Emulated Digitakt** as MIDI output, or **Tools >
-Emulated Digitakt**. Its window opens and its sound comes out of the editor.
-Close its window to go back to working standalone.
+| Key | On the Digitakt |
+|---|---|
+| `F` `P` `B` `T` | FUNC, PTN, BANK, TRK |
+| `M` `R` `S` `Space` | TEMPO, REC, STOP, PLAY |
+| `1`–`8` | Steps 1–8 |
+| `Ctrl+1`–`Ctrl+8` | Steps 9–16 (macOS: `Cmd`, browser: `Shift`) |
+| `Enter` `Backspace` | YES, NO |
+| Arrow keys | Arrow keys |
 
-Send, receive, download and remote control are used as described here. What
-differs:
+**Tools > Send to Digitakt...** brings the pattern **with its samples**. Nothing has to be set
+on the Digitakt for it. The samples go into the slots they have in your sample
+pool. What was in that pattern and in
+those slots is replaced. Save the project on
+the Digitakt afterwards to keep it.
 
-- A pattern takes about ten seconds, as over a MIDI cable.
+It is in step with the editor at once: it takes its tempo, starts and stops with
+it, and plays the trigs of all tracks. If the editor is playing already, the
+Digitakt comes in when the pattern begins again. The **Remote** tab shows what is
+sent, and you can untick parts of it:
+
+- **Send trigs as notes**: untick it after you have sent the pattern, or each hit
+  is played twice.
+- **Also play the local sample pool**: untick it to hear only the Digitakt.
+
+To make it change patterns with the Slot field, turn on PROG CH RECEIVE on it
+once, under `SETTINGS > MIDI CONFIG > SYNC`. PLAY on its own front starts only
+the Digitakt, not the editor.
+
+Receive and download are used as described here. What else differs:
+
 - `USB CONFIG` does not matter, and `INPUT FROM` can stay at MIDI.
-- The factory samples are missing. Add WAV files with **LOAD SAMPLES** in its
-  window. The **+Drive samples** tab may get no answer.
-- It cannot sample, and it needs a desktop computer. A Raspberry Pi is too slow.
+- The factory samples are missing, so the factory patterns are silent. Add your
+  own by sending a pattern, or with **LOAD SAMPLES**, or drop them on the front.
+  Loaded ones are in the folder `incoming`; assign them under SETTINGS > SAMPLES.
+- The **+Drive samples** tab gets no answer.
 
-It is offered only while no real Digitakt is connected. It was tested without
-Elektron's operating system, so treat it as an experiment.
+**CHANGE OS** or the list in the settings takes another version. Projects and samples stay, but save your
+project on the Digitakt first: it starts again from its +Drive.
+
+It is offered only while no real Digitakt is connected. Patterns from there can
+be sent to a real Digitakt with OS 1.50 or later: the editor converts them.
+
+**In the terminal** the keys are written under the display: `1`-`8` and `q`-`i`
+are the steps, the row `a s d f g h j k` turns knobs A to H up (with Shift: down), and `x` is FUNC for
+the key after it. `Esc` goes back to the pattern.
+
+**In the browser** it opens over the page. The keyboard holds keys there too, with `Shift+1`–`Shift+8` for steps 9–16.
+
+### The emulated Digitakt alone: digiemu
+
+`./build.sh digiemu-standalone` makes a program of it, `./build.sh digiemu-vst`
+a VST3 instrument for your DAW.
+
+- In a DAW it follows tempo, start and stop, and begins with the next bar. The
+  parameter **Follow the DAW** switches that off.
+- The DAW's project saves everything in it, samples included. Two instances are
+  two Digitakts.
+- Notes on channels 1-8 play its tracks.
+- The program mutes its audio input at first, against feedback. To sample with
+  it, press **Settings...** in the yellow bar and untick **Mute audio input**.
+- The program shares its Digitakt with the editor. Only one of the two can have
+  it on at a time.
 
 ## 13. Remote control
 
@@ -451,7 +510,8 @@ CONFIG > CHANNELS`. Then:
 - **Drive the Digitakt from this transport**: play and stop, clock and trigs go
   to the Digitakt. Nothing on it is changed.
 - **Send a program change when the slot changes**: the Digitakt switches
-  pattern along with the Slot field.
+  pattern along with the Slot field. Turn on PROG CH RECEIVE on it, and leave
+  PROGRAM CH IN at the auto channel, 14.
 - **Auto-send the edited pattern to its slot**: every edit is uploaded and
   **overwrites that slot** without asking again. Use a spare slot. Only steps
   1–64 are sent.
@@ -476,7 +536,9 @@ file or a real Digitakt**. Back up your projects before using it.
 
 ## 15. Settings
 
-**File > Settings...** (`Ctrl+,`) stays open while you work.
+**File > Settings...** (`Ctrl+,`) stays open while you work. It has two tabs,
+**Sound** and **Emulator**. Emulator is where the emulated Digitakt's OS file
+comes from, see chapter 12. Sound has:
 
 ![The settings page](images/settings.png)
 
@@ -627,7 +689,8 @@ connected automatically: choose its port at the top, unless the DAW is using it.
 | Steps, notes, velocity, length, sample locks | yes | yes | yes |
 | Steps 65–128 | yes | yes | yes, in the next slot |
 | Tempo, name, length | yes | yes | yes |
-| Swing, shift, chance, cut groups, track lengths | yes | yes | no |
+| Track lengths, restart | yes | yes | yes, up to 64 steps |
+| Swing, shift, chance, cut groups | yes | yes | no |
 | Samples loaded from files | yes, as file paths | no | no |
 | Takes recorded into a slot | no | no | no |
 | Which instruments are used | names only | no | no |
@@ -649,7 +712,8 @@ The plugin is the exception. A DAW project keeps every row of this table.
 | Digitakt not in the port list | Check the USB cable and `USB CONFIG`. The list updates by itself |
 | Digitakt stays at WAITING DATA | `INPUT FROM` must be MIDI+USB, in this project. The README has a section on this |
 | The emulated Digitakt is not in the list | A real one is connected, or the setup is not done: **Tools > Set Up Emulated Digitakt...** |
-| The emulated Digitakt stops or stutters | Close other programs. Its log is `emulator/data/bridge.log` beside the settings |
+| The emulated Digitakt stutters | Choose a larger buffer in the settings and close other programs. It needs a good part of one processor core |
+| "It is already running in another window" | Another editor or digiemu has it on. Switch it off there |
 | Download gets no answer | `OUTPUT TO` must include USB. Otherwise use Receive |
 | A shortcut does nothing | Click into the grid first. In a text field the letters are typed instead |
 | The program crashes with a plugin | Use **Generic parameter editor**. The README explains how to find the cause |

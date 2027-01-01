@@ -309,7 +309,7 @@ void ApiClient::handleIncomingSysEx (const dtk::Bytes& sysex)
             return;
         }
 
-        default:
+        case Op::none:
             return;
     }
 }

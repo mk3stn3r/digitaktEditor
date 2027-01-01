@@ -168,7 +168,7 @@ std::vector<float> Capture::take()
     active.store (false);
 
     const int64_t n = std::min<int64_t> (written.load(), (int64_t) buffer.size());
-    std::vector<float> out (buffer.begin(), buffer.begin() + (size_t) std::max<int64_t> (0, n));
+    std::vector<float> out (buffer.begin(), buffer.begin() + (std::ptrdiff_t) std::max<int64_t> (0, n));
 
     written.store (0);
     filled.store (false);
@@ -246,8 +246,8 @@ std::vector<float> applyTrim (const std::vector<float>& samples,
     const int64_t n = (int64_t) samples.size();
     const int64_t from = std::clamp<int64_t> (t.startFrame, 0, n);
     const int64_t to = std::clamp<int64_t> (t.endFrame, from, n);
-    return std::vector<float> (samples.begin() + (size_t) from,
-                               samples.begin() + (size_t) to);
+    return std::vector<float> (samples.begin() + (std::ptrdiff_t) from,
+                               samples.begin() + (std::ptrdiff_t) to);
 }
 
 float normaliseGain (const std::vector<float>& samples, float target)

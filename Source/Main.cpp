@@ -5,6 +5,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "Log.h"
+#include "AppIcon.h"
 #include "MainComponent.h"
 
 class DigitaktEditorApplication : public juce::JUCEApplication
@@ -79,6 +80,7 @@ private:
             setResizeLimits (900, 520, 10000, 10000);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
+            showAppIcon (*this);
         }
 
         void closeButtonPressed() override

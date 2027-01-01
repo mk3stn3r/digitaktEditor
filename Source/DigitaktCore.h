@@ -245,6 +245,17 @@ struct Pattern
     void   setTempo (double bpm);
     int    length() const;
     void   setLength (int steps);
+    /** Every track has a length of its own; length() is then the longest. */
+    bool   hasTrackLengths() const;
+    /** This storage version has a place for them. */
+    bool   canHaveTrackLengths() const;
+    /** What the track's own field says, whether it is in use or not. */
+    int    trackLength (int track) const;
+    /** M.LEN: all tracks start over after so many steps; 0 = never (INF). */
+    int    masterLength() const;
+    void   setTrackLengths (const std::vector<int>& lengths, int master);
+    /** A SCALE other than 1x somewhere, which this editor does not play. */
+    bool   hasOtherSpeeds() const;
 
     static Pattern parse (Reader&, Device);
     void build (Writer&) const;
@@ -484,6 +495,11 @@ ElkDump makePatternKitDump (const PatternKit&, int index,
 Bytes            blankData (const std::string& kind, int version);
 std::vector<int> blankVersions (const std::string& kind);
 PatternKit       blankPatternKit (int storageVersion = 9);
+
+/** Between 9 (OS 1.50 to 1.52) and 10 (OS 1.53), which differ in their version
+    numbers only: 1.53 takes in a 9 and hands it back as a 10, otherwise
+    unchanged. An older OS ignores a 10 without a word. False for any others. */
+bool setStorageVersion (PatternKit&, int version);
 
 constexpr int latestDT1PatternVersion = 9;
 

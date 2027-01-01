@@ -14,6 +14,8 @@ if /i "%~1"=="web"       set "what=%what% web"    & shift & goto next
 if /i "%~1"=="vsti"      set "what=%what% vsti"   & shift & goto next
 if /i "%~1"=="bench"     set "what=%what% bench"  & shift & goto next
 if /i "%~1"=="all"       set "what=%what% all"    & shift & goto next
+if /i "%~1"=="digiemu-vst"        set "what=%what% digiemu-vst"        & shift & goto next
+if /i "%~1"=="digiemu-standalone" set "what=%what% digiemu-standalone" & shift & goto next
 if /i "%~1"=="--clean"   set "clean=1"            & shift & goto next
 if /i "%~1"=="--install" set "install=1"          & shift & goto next
 if /i "%~1"=="--tests"   set "tests=ON"           & shift & goto next
@@ -79,17 +81,19 @@ for %%v in (%what%) do (
 exit /b 0
 
 :build
-set "window=OFF" & set "tui=OFF" & set "web=OFF" & set "vsti=OFF" & set "only="
+set "window=OFF" & set "tui=OFF" & set "web=OFF" & set "vsti=OFF" & set "emuvst=OFF" & set "emuapp=OFF" & set "only="
 if "%1"=="window" set "window=ON"
 if "%1"=="tui"    set "tui=ON"
 if "%1"=="web"    set "web=ON"
 if "%1"=="vsti"   set "vsti=ON"
+if "%1"=="digiemu-vst"        set "emuvst=ON"
+if "%1"=="digiemu-standalone" set "emuapp=ON"
 if "%1"=="bench"  set "web=ON" & set "only=--target dtk-bench"
 if "%1"=="all"    set "window=ON" & set "tui=ON" & set "web=ON" & set "vsti=ON"
 set "dir=build-%1"
 echo == %1
 if defined clean if exist "%dir%" rmdir /s /q "%dir%"
-"%CMAKE%" -S . -B "%dir%" "-DJUCE_PATH=%JUCE_PATH%" "-DLINK_PATH=%LINK_PATH%" "-DPDCURSES_PATH=%PDCURSES_PATH%" -DDTK_BUILD_X11=%window% -DDTK_BUILD_TUI=%tui% -DDTK_BUILD_WEB=%web% -DDTK_BUILD_VSTI=%vsti% -DDTK_BUILD_TESTS=%tests%
+"%CMAKE%" -S . -B "%dir%" "-DJUCE_PATH=%JUCE_PATH%" "-DLINK_PATH=%LINK_PATH%" "-DPDCURSES_PATH=%PDCURSES_PATH%" -DDTK_BUILD_X11=%window% -DDTK_BUILD_TUI=%tui% -DDTK_BUILD_WEB=%web% -DDTK_BUILD_VSTI=%vsti% -DDTK_BUILD_DIGIEMU_VST=%emuvst% -DDTK_BUILD_DIGIEMU_APP=%emuapp% -DDTK_BUILD_TESTS=%tests%
 if errorlevel 1 exit /b 1
 "%CMAKE%" --build "%dir%" --config Release --parallel %only%
 if errorlevel 1 exit /b 1
@@ -106,6 +110,8 @@ if "%window%"=="ON" call :take "%dir%\DigitaktPatternEditor_artefacts\Release\Di
 if "%tui%"=="ON"    call :take "%dir%\Release\digitakt-tui.exe"
 if "%web%"=="ON"    call :take "%dir%\Release\digitakt-web.exe"
 if "%vsti%"=="ON"   call :takeplugin "%dir%\DigitaktPlugin_artefacts\Release\VST3\Digitakt Pattern Editor.vst3"
+if "%emuvst%"=="ON" call :takeplugin "%dir%\Digiemu_artefacts\Release\VST3\digiemu.vst3"
+if "%emuapp%"=="ON" call :take "%dir%\Digiemu_artefacts\Release\Standalone\digiemu.exe"
 exit /b 0
 :takebench
 call :take "%dir%\Release\dtk-bench.exe"
@@ -138,6 +144,8 @@ echo   build tui          for the terminal    : dist\digitakt-tui.exe
 echo   build web          for the browser     : dist\digitakt-web.exe
 echo   build vsti         VST3 instrument     : dist\Digitakt Pattern Editor.vst3
 echo   build all          all four
+echo   build digiemu-standalone  only the emulated Digitakt : dist\digiemu.exe
+echo   build digiemu-vst         the same as a VST3        : dist\digiemu.vst3
 echo   build bench        measures this machine : dist\dtk-bench.exe
 echo.
 echo   --clean      start over instead of building only what changed

@@ -107,8 +107,7 @@ int main()
 
     std::cout << "\n== sampling in ==\n";
     {
-        SamplePool pool;
-        RecordController c (pool);
+        RecordController c;
         c.prepare (48000.0, 2.0);
 
         check (! c.needsTap(), "an idle controller wants no tap");
@@ -135,8 +134,7 @@ int main()
     }
 
     {
-        SamplePool pool;
-        RecordController c (pool);
+        RecordController c;
         c.prepare (48000.0, 2.0);
 
         FakeBlock b;
@@ -177,8 +175,7 @@ int main()
     {
         // A source that is not there must record nothing, not a take full of
         // silence that looks like a recording until you play it.
-        SamplePool pool;
-        RecordController c (pool);
+        RecordController c;
         c.prepare (48000.0, 2.0);
 
         c.startCapture (dtk::rec::Source::audioInput, 0);
@@ -198,8 +195,7 @@ int main()
 
     std::cout << "\n== stems to disk ==\n";
     {
-        SamplePool pool;
-        RecordController c (pool);
+        RecordController c;
         c.prepare (48000.0, 2.0);
 
         bool wanted[dtk::rec::numStems] = {};
@@ -271,8 +267,7 @@ int main()
     }
 
     {
-        SamplePool pool;
-        RecordController c (pool);
+        RecordController c;
         c.prepare (48000.0, 2.0);
 
         bool none[dtk::rec::numStems] = {};
@@ -284,8 +279,7 @@ int main()
 
     {
         // Both at once: the tap serves one and then the other in a block.
-        SamplePool pool;
-        RecordController c (pool);
+        RecordController c;
         c.prepare (48000.0, 2.0);
 
         bool wanted[dtk::rec::numStems] = {};
@@ -316,8 +310,7 @@ int main()
 
     {
         // A folder that does not exist yet is made rather than refused.
-        SamplePool pool;
-        RecordController c (pool);
+        RecordController c;
         c.prepare (48000.0, 1.0);
 
         const auto nested = dir.getChildFile ("made/by/the/recorder");
@@ -331,8 +324,7 @@ int main()
 
     {
         // A sound card at 44.1 kHz: files say so, and samples are converted.
-        SamplePool pool;
-        RecordController c (pool);
+        RecordController c;
         FakeBlock b;
         c.prepare (44100.0, 2.0);
         c.startCapture (dtk::rec::Source::track, 0);

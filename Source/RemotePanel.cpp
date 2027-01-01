@@ -121,7 +121,8 @@ RemotePanel::RemotePanel()
         "On the Digitakt: SETTINGS > MIDI CONFIG > SYNC, turn on CLOCK RECEIVE and "
         "TRANSPORT RECEIVE (and PROG CH RECEIVE for pattern changes). In "
         "MIDI CONFIG > CHANNELS set TRACK 1-8 to consecutive channels starting at "
-        "the one above.\n\n"
+        "the one above. The emulated Digitakt is set like that already, except for "
+        "PROG CH RECEIVE.\n\n"
         "The Digitakt will not run from an external transport without clock, so "
         "leaving clock off means start and stop do nothing.\n\n"
         "Program changes are queued by the instrument and take effect when the "
@@ -141,6 +142,8 @@ void RemotePanel::pushConfig()
     c.sendTransport     = transportToggle.getToggleState();
     c.sendNotes         = notesToggle.getToggleState();
     c.firstTrackChannel = (int) channelSlider.getValue();
+    c.clockWhenStopped  = emulated;
+    c.sendMidiTracks    = emulated && c.enabled && c.sendNotes;
 
     clockToggle    .setEnabled (c.enabled);
     transportToggle.setEnabled (c.enabled);
@@ -166,9 +169,20 @@ void RemotePanel::setConnected (bool midiOutOpen, const juce::String& portName)
     followToggle  .setEnabled (midiOutOpen);
     if (! midiOutOpen)
     {
+        if (std::exchange (emulated, false)) followToggle.setToggleState (followedBefore, juce::dontSendNotification);
         driveToggle.setToggleState (false, juce::dontSendNotification);
         pushConfig();
     }
+}
+
+void RemotePanel::joinEmulator()
+{
+    if (std::exchange (emulated, true)) return;
+    followedBefore = followToggle.getToggleState();
+    for (auto* b : { &driveToggle, &clockToggle, &transportToggle, &notesToggle, &followToggle })
+        b->setToggleState (true, juce::dontSendNotification);
+    channelSlider.setValue (1, juce::dontSendNotification);
+    pushConfig();
 }
 
 void RemotePanel::paint (juce::Graphics& g)

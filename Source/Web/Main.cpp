@@ -25,6 +25,8 @@ namespace
             "  --lan       also reachable from other devices on your network, such as a\n"
             "              tablet. There is no password: use it only where you trust everyone.\n"
             "  --open      open the page in the default browser\n"
+            "  --digitakt-os FILE\n"
+            "              the OS for the emulated Digitakt, from elektron.se; then ends\n"
             "  --version, --help\n";
     }
 }
@@ -41,6 +43,7 @@ int main (int argc, char** argv)
         const auto a = args[i];
         if (a == "--help" || a == "-h") { usage(); return 0; }
         if (a == "--version") { std::cout << DTK_VERSION "\n"; return 0; }
+        if (a == "--digitakt-os" && i + 1 < args.size()) return console::addDigitaktOs (args[i + 1]);
         if (a == "--lan") lan = true;
         else if (a == "--open") openPage = true;
         else if (a == "--port" && i + 1 < args.size()) port = args[++i].getIntValue();
@@ -133,6 +136,7 @@ int main (int argc, char** argv)
         {
             if (quitRequested.load()) { stopTimer(); juce::MessageManager::getInstance()->stopDispatchLoop(); return; }
             session.engine.takeWrapped();
+            session.stopEmulatorIfAlone();
             if (++ticks % 20 == 0) session.refreshPorts();
         }
         Session& session;

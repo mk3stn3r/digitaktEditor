@@ -134,10 +134,23 @@ public:
         until the bytes are gone, and reports what happened.
 
         `usedPortOut` names the transport actually used, for the status line. */
+    /** The storage version the connected OS writes; a newer one it would
+        ignore without a word. 9 is right for every OS from 1.50 on. */
+    int deviceStorageVersion = dtk::latestDT1PatternVersion;
+
+    dtk::ElkDump forDevice (dtk::ElkDump d) const
+    {
+        if (d.device == dtk::Device::digitakt && d.patternKit.has_value() && ! emulatorOut
+            && d.patternKit->pattern.version.value > deviceStorageVersion
+            && dtk::setStorageVersion (*d.patternKit, deviceStorageVersion))
+            d.refreshContent();
+        return d;
+    }
+
     bool send (const dtk::ElkDump& dump, juce::String& errorOut,
                juce::String* usedPortOut = nullptr)
     {
-        const auto wire = dump.toBytes();
+        const auto wire = forDevice (dump).toBytes();
         if (wire.size() < 2) { errorOut = "empty dump"; return false; }
 
         const juce::ScopedLock sl (rawLock);

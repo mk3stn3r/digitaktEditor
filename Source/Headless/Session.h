@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "TrackLengths.h"
+
 #include <map>
 #include <memory>
 #include <optional>
@@ -116,6 +118,14 @@ public:
     void openOutput (int index);
     void openInput (int index);
     void emulatorChanged();
+    /** To be called regularly. */
+    void stopEmulatorIfAlone();
+    /** Its front, for whoever shows one. */
+    EmulatedDigitakt& emulated() noexcept { return midi.emulator.instrument; }
+    bool emulatorOn() const noexcept { return midi.emulatorOpen(); }
+    /** Says what is in the way, or nothing. */
+    juce::String switchEmulatorOn();
+    void switchEmulatorOff() { if (emulatorOn()) { openInput (-1); openOutput (-1); } }
     void requestPattern (int slot);
     void requestProject();
     bool downloading() const { return requester.isBusy(); }
@@ -142,6 +152,10 @@ private:
         juce::File currentFile;
         bool dirty { false }, bankDirty { false }, fromBank { false };
     };
+    SequencerEngine::RemoteConfig beforeEmulator;
+    std::shared_ptr<int> living = std::make_shared<int> (0);     // for answers that come late
+    bool emulatorRan = false, emulatorJoined = false;
+    juce::uint32 emulatorCheck = 0;
     struct Sink : MidiSink
     {
         std::atomic<MidiOut*> output { nullptr };

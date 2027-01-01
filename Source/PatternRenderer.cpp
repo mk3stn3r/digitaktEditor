@@ -110,7 +110,7 @@ RenderResult renderPattern (const PatternKit& pk, const Groove& groove,
         // A fresh roll per repetition, exactly as a live pass would do, but
         // fixed for this render so every reader agrees.
         const uint64_t repSeed = options.seed != 0
-            ? options.seed + (uint64_t) rep * 0x9E3779B9ull : 0;
+            ? options.seed + (uint64_t) rep * (uint64_t) 0x9E3779B9 : 0;
         const ProbabilityRolls rolls (groove, Groove::maxTracks,
                                       Groove::maxSteps, repSeed,
                                       (int64_t) rep * patternSteps);
@@ -125,7 +125,7 @@ RenderResult renderPattern (const PatternKit& pk, const Groove& groove,
 
                 const auto& track = pk.pattern.tracks[(size_t) t];
                 const int own = Groove::stepFor (groove, t, step,
-                                                  (int64_t) rep * patternSteps + step);
+                                                  (int64_t) rep * patternSteps + step, patternSteps);
                 if (own >= stepsAvailable || ! pk.trigAt (t, own)) continue;
 
                 if (! rolls.fires (t, step))

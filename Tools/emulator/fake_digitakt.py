@@ -3,8 +3,7 @@
 
 digiemu's processor, timers and panel and the bridge's MIDI port are the real
 ones. The program is the few instructions of test_midi_port.py, which send back
-every byte plus one; System Exclusive comes back unchanged instead, so that it
-stays valid. A note sounds as a plain tone.
+every byte. A note sounds as a plain tone.
 """
 import math
 import struct
@@ -48,9 +47,6 @@ def run(self):
     m.async_sources = ()                    # the bridge brings its own port
     for h in case.port._hooks:
         m.uc.hook_del(h)
-    # The program adds one; let it be a plain echo.
-    m.uc.mem_write(t.CODE + t.PROGRAM.index(b'\x52\x81'), b'\x4e\x71')
-
     self.device = next(d for d in device.load_all() if d.short == 'dt1')
     self.button_names = {0: '1'}
     self.audio_cfg = {'rate': 48000}

@@ -38,6 +38,8 @@ option(DTK_BUILD_X11   "The editor window (on Linux it needs the X11 development
 option(DTK_BUILD_TUI   "digitakt-tui, for the terminal (needs ncurses, no X)" OFF)
 option(DTK_BUILD_WEB   "digitakt-web, used from a browser (no X)" OFF)
 option(DTK_BUILD_VSTI  "The editor as a VST3 instrument" OFF)
+option(DTK_BUILD_DIGIEMU_VST "The emulated Digitakt as a VST3 instrument" OFF)
+option(DTK_BUILD_DIGIEMU_APP "The emulated Digitakt as a program of its own" OFF)
 option(DTK_BUILD_TESTS "The test suites and diagnostic tools (needs X11 packages)" ${DTK_BUILD_X11})
 option(DTK_LINK        "Ableton Link in the standalone versions" ON)
 
@@ -51,7 +53,7 @@ endif()
 # Only the versions with a window need JUCE's own CMake setup, which builds
 # helper programs that already want X11 and freetype. The others just compile
 # the few JUCE modules they use, so they build on a machine without either.
-if(DTK_BUILD_X11 OR DTK_BUILD_VSTI OR DTK_BUILD_TESTS)
+if(DTK_BUILD_X11 OR DTK_BUILD_VSTI OR DTK_BUILD_TESTS OR DTK_BUILD_DIGIEMU_VST OR DTK_BUILD_DIGIEMU_APP)
     set(DTK_NEEDS_GUI ON)
 else()
     set(DTK_NEEDS_GUI OFF)
@@ -80,6 +82,24 @@ endif()
 if(DTK_NEEDS_GUI)
     add_subdirectory("${DTK_JUCE_DIR}" "${CMAKE_BINARY_DIR}/JUCE")
 endif()
+
+#== the emulated Digitakt: processor, board, +Drive ============================
+# Without JUCE. It is always compiled for speed: unoptimised, it would not keep
+# up with the sound.
+add_library(digiemu_core STATIC
+    Source/Digiemu/Card.cpp
+    Source/Digiemu/Cpu.cpp
+    Source/Digiemu/Digitakt.cpp
+    Source/Digiemu/Drive.cpp
+    Source/Digiemu/Machine.cpp)
+set_target_properties(digiemu_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(digiemu_core PRIVATE $<$<NOT:$<CONFIG:Debug>>:/O2>)
+else()
+    target_compile_options(digiemu_core PRIVATE -O3)
+endif()
+set(DIGIEMU_JUCE_SOURCES Source/Digiemu/EmulatedDigitakt.cpp)
+set(DIGIEMU_PANEL_SOURCES ${DIGIEMU_JUCE_SOURCES} Source/Digiemu/PanelComponent.cpp)
 
 # Ableton Link is header-only; asio comes with it as a submodule.
 add_library(dtk_link INTERFACE)
@@ -112,7 +132,10 @@ set(DTK_SHARED_SOURCES
     Source/DumpRequester.cpp
     Source/ElektronApi.cpp
     Source/EmulatorLink.cpp
+    Source/EmulatorSend.cpp
+    ${DIGIEMU_JUCE_SOURCES}
     Source/Groove.cpp
+    Source/TrackLengths.cpp
     Source/GrooveMidi.cpp
     Source/LinkSync.cpp
     Source/Log.cpp
@@ -129,6 +152,7 @@ set(DTK_SHARED_SOURCES
 
 # The editor itself: the same in its own window and in a DAW.
 set(DTK_EDITOR_SOURCES ${DTK_SHARED_SOURCES}
+    Source/Digiemu/PanelComponent.cpp
     Source/AppMenu.cpp
     Source/ArrangePanel.cpp
     Source/Firmware.cpp
@@ -146,7 +170,8 @@ set(DTK_EDITOR_SOURCES ${DTK_SHARED_SOURCES}
     Source/RecordPanel.cpp
     Source/RemotePanel.cpp
     Source/SamplesPanel.cpp
-    Source/SettingsPanel.cpp)
+    Source/SettingsPanel.cpp
+    Source/EmulatorSettings.cpp)
 
 set(DTK_EDITOR_DEFINITIONS
     DTK_VERSION="${PROJECT_VERSION}"
@@ -165,6 +190,20 @@ set(DTK_EDITOR_LIBRARIES
     juce::juce_audio_utils
     juce::juce_gui_extra)
 
+#== the icon ===================================================================
+# The programs carry it themselves on macOS and Windows (ICON_BIG). X11 and the
+# browser get it from this.
+set(DTK_ICON "${CMAKE_BINARY_DIR}/generated/icon/AppIconData.h")
+add_custom_command(OUTPUT "${DTK_ICON}"
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/Assets/icon-256.png
+            -DOUT=${DTK_ICON} -DNAME=appIcon -P ${CMAKE_SOURCE_DIR}/Tools/embed-binary.cmake
+    DEPENDS Assets/icon-256.png Tools/embed-binary.cmake
+    VERBATIM)
+add_custom_target(dtk_icon_file DEPENDS "${DTK_ICON}")
+add_library(dtk_icon INTERFACE)
+add_dependencies(dtk_icon dtk_icon_file)
+target_include_directories(dtk_icon INTERFACE "${CMAKE_BINARY_DIR}/generated/icon")
+
 #== the window ================================================================
 if(DTK_BUILD_X11)
     juce_add_gui_app(DigitaktPatternEditor
@@ -172,6 +211,8 @@ if(DTK_BUILD_X11)
         COMPANY_NAME  "digitakt-py"
         VERSION       ${PROJECT_VERSION}
         BUNDLE_ID     local.digitakt-py.editor
+        ICON_BIG      "${CMAKE_SOURCE_DIR}/Assets/icon.png"
+        ICON_SMALL    "${CMAKE_SOURCE_DIR}/Assets/icon-48.png"
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "For recording takes and samples from an audio input."
         PLUGINHOST_AU TRUE
@@ -192,7 +233,7 @@ if(DTK_BUILD_X11)
     endif()
 
     target_link_libraries(DigitaktPatternEditor
-        PRIVATE ${DTK_EDITOR_LIBRARIES} dtk_link ${ALSA_LINK_LIBRARIES}
+        PRIVATE ${DTK_EDITOR_LIBRARIES} dtk_icon digiemu_core dtk_link ${ALSA_LINK_LIBRARIES}
         PUBLIC  juce::juce_recommended_config_flags
                 juce::juce_recommended_warning_flags)
     if(DTK_ENABLE_LTO)
@@ -207,6 +248,8 @@ if(DTK_BUILD_VSTI)
         COMPANY_NAME  "digitakt-py"
         VERSION       ${PROJECT_VERSION}
         BUNDLE_ID     local.digitakt-py.plugin
+        ICON_BIG      "${CMAKE_SOURCE_DIR}/Assets/icon.png"
+        ICON_SMALL    "${CMAKE_SOURCE_DIR}/Assets/icon-48.png"
         PLUGINHOST_AU TRUE
         FORMATS       VST3
         PLUGIN_MANUFACTURER_CODE Dtpy
@@ -228,8 +271,49 @@ if(DTK_BUILD_VSTI)
         DTK_ABLETON_LINK=0
         JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(DigitaktPlugin
-        PRIVATE ${DTK_EDITOR_LIBRARIES} ${ALSA_LINK_LIBRARIES}
+        PRIVATE ${DTK_EDITOR_LIBRARIES} dtk_icon digiemu_core ${ALSA_LINK_LIBRARIES}
         PUBLIC  juce::juce_recommended_config_flags)
+endif()
+
+#== digiemu: only the emulated Digitakt ========================================
+set(formats)
+if(DTK_BUILD_DIGIEMU_VST)
+    list(APPEND formats VST3)
+endif()
+if(DTK_BUILD_DIGIEMU_APP)
+    list(APPEND formats Standalone)
+endif()
+if(formats)
+    juce_add_plugin(Digiemu
+        PRODUCT_NAME  "digiemu"
+        COMPANY_NAME  "digitakt-py"
+        VERSION       ${PROJECT_VERSION}
+        BUNDLE_ID     local.digitakt-py.digiemu
+        ICON_BIG      "${CMAKE_SOURCE_DIR}/Assets/icon.png"
+        ICON_SMALL    "${CMAKE_SOURCE_DIR}/Assets/icon-48.png"
+        FORMATS       ${formats}
+        PLUGIN_MANUFACTURER_CODE Dtpy
+        PLUGIN_CODE   Demu
+        IS_SYNTH      TRUE
+        NEEDS_MIDI_INPUT  TRUE
+        NEEDS_MIDI_OUTPUT TRUE
+        VST3_CATEGORIES Instrument Sampler
+        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        MICROPHONE_PERMISSION_ENABLED TRUE
+        MICROPHONE_PERMISSION_TEXT "For the Digitakt's audio inputs."
+        VST3_AUTO_MANIFEST FALSE
+        COPY_PLUGIN_AFTER_BUILD FALSE
+        NEEDS_CURL    FALSE
+        NEEDS_WEB_BROWSER FALSE)
+    target_sources(Digiemu PRIVATE Source/Digiemu/Plugin.cpp ${DIGIEMU_PANEL_SOURCES})
+    target_compile_definitions(Digiemu PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_USE_MP3AUDIOFORMAT=1
+        JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(Digiemu
+        PRIVATE juce::juce_audio_utils dtk_icon digiemu_core ${ALSA_LINK_LIBRARIES}
+        PUBLIC  juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()
 
 #== without X ==================================================================
@@ -271,7 +355,7 @@ if(DTK_BUILD_TUI OR DTK_BUILD_WEB)
         JUCE_MODULE_AVAILABLE_juce_audio_devices=1
         JUCE_MODULE_AVAILABLE_juce_audio_formats=1)
     target_link_libraries(dtk_headless PUBLIC
-        dtk_link ${ALSA_LINK_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
+        digiemu_core dtk_link ${ALSA_LINK_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
     if(UNIX AND NOT APPLE)
         target_link_libraries(dtk_headless PUBLIC rt)
         # The oldest Raspberry Pis have 64-bit atomics only as library calls.
@@ -316,7 +400,8 @@ if(DTK_BUILD_TUI)
         find_package(Curses REQUIRED)
     endif()
     add_executable(digitakt-tui Source/Terminal/Main.cpp Source/Terminal/Screen.cpp
-                                Source/Terminal/Tui.cpp)
+                                Source/Terminal/Tui.cpp
+        Source/Terminal/TuiEmulator.cpp)
     target_include_directories(digitakt-tui PRIVATE ${CURSES_INCLUDE_DIRS})
     target_link_libraries(digitakt-tui PRIVATE dtk_headless ${CURSES_LIBRARIES})
 endif()
@@ -332,7 +417,7 @@ if(DTK_BUILD_WEB)
     add_executable(digitakt-web Source/Web/Main.cpp Source/Web/HttpServer.cpp
                                 Source/Web/Api.cpp "${DTK_PAGE}")
     target_include_directories(digitakt-web PRIVATE "${CMAKE_BINARY_DIR}/generated")
-    target_link_libraries(digitakt-web PRIVATE dtk_headless)
+    target_link_libraries(digitakt-web PRIVATE dtk_headless dtk_icon)
 endif()
 
 enable_testing()
@@ -343,7 +428,8 @@ if(DTK_BUILD_TUI OR DTK_BUILD_WEB)
     target_link_libraries(TestSync PRIVATE dtk_headless)
     add_test(NAME sync COMMAND TestSync)
 
-    # The connection to the emulated Digitakt, with a stand-in at its other end.
+    # The emulated Digitakt: its processor, its board and its place among the
+    # MIDI ports. With DIGITAKT_OS=file.syx it also runs that operating system.
     add_executable(TestEmulator Tests/TestEmulator.cpp)
     target_link_libraries(TestEmulator PRIVATE dtk_headless)
     add_test(NAME emulator COMMAND TestEmulator)
@@ -375,6 +461,7 @@ target_sources(TestPatternJson PRIVATE
     Tests/TestPatternJson.cpp
     Source/PatternJson.cpp
     Source/Groove.cpp
+    Source/TrackLengths.cpp
     Source/DigitaktCore.cpp
     Source/BlankData.cpp)
 target_include_directories(TestPatternJson PRIVATE Source)
@@ -409,6 +496,7 @@ target_sources(TestEngine PRIVATE
     Source/PluginRack.cpp
     Source/Log.cpp
     Source/Groove.cpp
+    Source/TrackLengths.cpp
     Source/SampleProcessing.cpp
     Source/GroovePanel.cpp
     Source/SampleProcessing.cpp
@@ -448,6 +536,7 @@ target_sources(TestRecordController PRIVATE
     Source/PluginRack.cpp
     Source/Log.cpp
     Source/Groove.cpp
+    Source/TrackLengths.cpp
     Source/SampleProcessing.cpp
     Source/SamplePool.cpp
     Source/SampleImport.cpp
@@ -543,7 +632,8 @@ endif()
 
 # Groove maths and the undo history are JUCE-free, so this one builds in a
 # second and the timing can be pinned exactly.
-add_executable(TestGroove Tests/TestGroove.cpp Source/Groove.cpp)
+add_executable(TestGroove Tests/TestGroove.cpp Source/Groove.cpp Source/TrackLengths.cpp
+    Source/DigitaktCore.cpp Source/BlankData.cpp)
 target_include_directories(TestGroove PRIVATE Source)
 
 add_executable(TestLongPattern Tests/TestLongPattern.cpp
@@ -598,4 +688,18 @@ if(DTK_BUILD_VSTI)
         juce::juce_recommended_config_flags)
     get_target_property(DTK_VST3 DigitaktPlugin_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
     add_test(NAME plugin COMMAND TestPlugin "${DTK_VST3}")
+endif()
+
+if(DTK_BUILD_DIGIEMU_VST)
+    juce_add_console_app(TestDigiemu PRODUCT_NAME "TestDigiemu")
+    target_sources(TestDigiemu PRIVATE Tests/TestDigiemu.cpp ${DIGIEMU_JUCE_SOURCES})
+    target_include_directories(TestDigiemu PRIVATE Source)
+    target_compile_definitions(TestDigiemu PRIVATE
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1
+        JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(TestDigiemu PRIVATE
+        digiemu_core juce::juce_audio_processors juce::juce_audio_formats
+        juce::juce_recommended_config_flags)
+    get_target_property(DIGIEMU_VST3 Digiemu_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+    add_test(NAME digiemu COMMAND TestDigiemu "${DIGIEMU_VST3}")
 endif()

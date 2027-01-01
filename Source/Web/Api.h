@@ -28,6 +28,9 @@ private:
     juce::var patternState();
     void command (const juce::var&);
     HttpResponse upload (const HttpRequest&);
+    HttpResponse emulator (const HttpRequest&);
+    juce::Array<juce::File> waiting;            // samples for the emulated Digitakt
+    EmulatedDigitakt::Picture picture;
     HttpResponse exported (const HttpRequest&);
 
     Session& session;

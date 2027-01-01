@@ -33,7 +33,7 @@
 class RecordController : public SequencerEngine::AudioTap
 {
 public:
-    explicit RecordController (SamplePool&);
+    RecordController();
     ~RecordController() override;
 
     /** Message thread. Sizes every buffer that the audio thread will use. */
@@ -97,8 +97,6 @@ private:
                      const float* const* input, int inputChannels,
                      int numSamples,
                      const float*& leftOut, const float*& rightOut) noexcept;
-
-    SamplePool& pool;
 
     dtk::rec::Capture capture;
     std::atomic<int> sourceIndex { (int) dtk::rec::Source::master };

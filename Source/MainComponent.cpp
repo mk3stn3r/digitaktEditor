@@ -1,5 +1,9 @@
+#include "AppIcon.h"
 #include "MainComponent.h"
+#include "Digiemu/PanelComponent.h"
 
+#include "EmulatorSend.h"
+#include "EmulatorSettings.h"
 #include "GroovePanel.h"
 #include "Log.h"
 
@@ -56,7 +60,7 @@ MainComponent::MainComponent (Host* h) : host (h)
     slotSlider.setRange (0.0, 127.0, 1.0);
     slotSlider.onValueChange = [this]
     {
-        if (auto* d = activeDump()) { d->index = (int) slotSlider.getValue(); markDirty(); }
+        if (auto* d = activeDump()) { d->index = (int) slotSlider.getValue(); markDirty(); followSlot (d->index); }
     };
 
     addAndMakeVisible (outputPortBox);
@@ -103,6 +107,7 @@ MainComponent::MainComponent (Host* h) : host (h)
     {
         engine.setExternalAudio (&midi.emulator);
         midi.emulator.onState = [this] { emulatorChanged(); };
+        EmulatedDigitakt::takeOsFromFolder();
     }
 
     // Open the default audio device. Two inputs are asked for as well as two
@@ -218,6 +223,7 @@ MainComponent::~MainComponent()
     engine.setMidiSink (nullptr);
     engine.setExternalAudio (nullptr);
     midi.emulator.onState = nullptr;
+    emulatorWindow.reset();
     midiSink.output.store (nullptr);
     engine.stop();
     // Deliberately no rack.clearAll() here: instrumentsPanel owns the editor
@@ -473,6 +479,8 @@ void MainComponent::loadDumps (std::vector<dtk::ElkDump> newDumps,
 
     dumps = std::move (newDumps);
     activeDumpIndex = index;
+    auto& kit = *dumps[(size_t) index].patternKit;
+    const bool each = dtk::takeTrackLengths (kit, groove);
     editor = std::make_unique<dtk::PatternEditor> (*dumps[(size_t) index].patternKit);
     grid.setEditor (editor.get());
     dirty = bankDirty = bankMatchesFile = false;
@@ -488,7 +496,10 @@ void MainComponent::loadDumps (std::vector<dtk::ElkDump> newDumps,
 
     const auto v = dumps[(size_t) index].patternKit->pattern.version.value;
     setStatus (sourceName + " loaded - storage version " + juce::String (v)
-               + ", " + juce::String ((int) dumps.size()) + " message(s)");
+               + ", " + juce::String ((int) dumps.size()) + " message(s)"
+               + (each ? ". Its tracks have lengths of their own." : "")
+               + (kit.pattern.hasOtherSpeeds()
+                      ? " Its SCALE is not 1x: the Digitakt plays it at another speed." : ""));
 }
 
 void MainComponent::refreshHeaderFields()
@@ -500,7 +511,10 @@ void MainComponent::refreshHeaderFields()
     updateLengthField();
     grid.refreshPages();
     if (auto* d = activeDump())
+    {
         slotSlider.setValue (d->index, juce::dontSendNotification);
+        followSlot (d->index);
+    }
 }
 
 void MainComponent::refreshInspector()
@@ -599,14 +613,63 @@ void MainComponent::openInputPort (int i)
         setStatus ("could not open " + inputs[i].name + " for input", true);
 }
 
-void MainComponent::toggleEmulator()
+void MainComponent::setRestart (int steps)
 {
-    if (midi.emulatorOpen()) { openOutputPort (-1); return; }
+    if (steps == groove.restart) return;
+    registerUndoSnapshot();
+    groove.restart = steps;
+    markDirty();
+    refreshEngine();
+    grid.repaint();
+    setStatus (steps > 0 ? "All tracks start over every " + juce::String (steps) + " steps (M.LEN on the Digitakt)."
+                         : juce::String ("Tracks with a length of their own never start over (M.LEN = INF on the Digitakt)."));
+}
+
+void MainComponent::openEmulator()
+{
+    if (midi.emulatorOpen()) { showEmulator(); return; }      // closing its window switches it off
     refreshMidiPorts();
     if (const int i = DigitaktMidi::indexOfEmulator (outputs); i >= 0) openOutputPort (i);
     else if (DigitaktMidi::indexOfDigitakt (outputs) >= 0)
         setStatus ("A real Digitakt is connected; the emulated one is for when there is none.");
     else setUpEmulator();
+}
+
+namespace
+{
+    /** The front of the emulated Digitakt. Closing it switches it off. */
+    struct EmulatorWindow : juce::DocumentWindow
+    {
+        EmulatorWindow (EmulatedDigitakt& d, std::function<void()> whenClosed)
+            : DocumentWindow ("Emulated Digitakt", juce::Colour (0xff121519), minimiseButton | closeButton, false), closed (std::move (whenClosed))
+        {
+            setUsingNativeTitleBar (true);
+            setContentOwned (new PanelComponent (d), true);
+            setResizable (true, false);
+            shape.setFixedAspectRatio ((double) PanelComponent::baseWidth / PanelComponent::baseHeight);
+            shape.setMinimumSize (PanelComponent::baseWidth / 2, PanelComponent::baseHeight / 2);
+            setConstrainer (&shape);
+            centreWithSize (getWidth(), getHeight());
+            addToDesktop();
+            setVisible (true);
+            showAppIcon (*this);
+        }
+        ~EmulatorWindow() override { setConstrainer (nullptr); }
+        // Not from inside its own callback.
+        void closeButtonPressed() override { juce::MessageManager::callAsync (closed); }
+
+        juce::ComponentBoundsConstrainer shape;
+        std::function<void()> closed;
+    };
+}
+
+void MainComponent::showEmulator()
+{
+    if (emulatorWindow == nullptr)
+        emulatorWindow = std::make_unique<EmulatorWindow> (midi.emulator.instrument,
+            [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr && safe->midi.emulatorOpen()) safe->openOutputPort (-1); });
+    emulatorWindow->setMinimised (false);
+    emulatorWindow->toFront (true);
 }
 
 void MainComponent::emulatorChanged()
@@ -615,65 +678,87 @@ void MainComponent::emulatorChanged()
     const auto state = midi.emulator.state();
     const auto text = midi.emulator.text();
     if (state == State::starting) setStatus ("Starting the emulated Digitakt... " + text);
-    if (state == State::running)  setStatus ("The emulated Digitakt is running: " + text);
+    if (state == State::running)  setStatus ("The emulated Digitakt is running: " + text + ". It follows this transport.");
+    // It plays along from the start, as the Remote tab shows. One that has been
+    // restarted, for samples or another OS, comes in again.
+    if (state == State::running && ! emulatorRan && midi.emulatorOpen())
+    {
+        remotePanel.joinEmulator();
+        engine.rejoinRemote();
+        emulatorCheck = juce::Time::getMillisecondCounter() + 500;
+        followedSlot = -1;
+        if (const auto* d = activeDump()) followSlot (d->index);
+    }
+    emulatorRan = state == State::running;
     if (state == State::failed)   setStatus ("The emulated Digitakt stopped: " + text, true);
     if (state == State::off)      setStatus ("The emulated Digitakt is off.");
-    if (! midi.emulator.active() && midi.emulatorOpen())
-        openOutputPort (-1);                    // its window was closed
+    // It can be through with starting before this hears of it.
+    if (! midi.emulatorOpen()) emulatorWindow.reset();
+    else if (emulatorWindow == nullptr && (state == State::starting || state == State::running)) showEmulator();
     commands.commandStatusChanged();
+}
+
+/** It goes on where it was switched off, which may have been while playing. One
+    that stands still must not get a stop: it would be paused by that, and keep
+    a pattern change for the next start. */
+void MainComponent::stopEmulatorIfAlone()
+{
+    if (emulatorCheck == 0 || juce::Time::getMillisecondCounter() < emulatorCheck) return;
+    emulatorCheck = 0;
+    if (auto* o = midi.rawOutput(); o != nullptr && midi.emulatorOpen() && midi.emulator.playing() && ! engine.isPlaying())
+        o->sendMessageNow (juce::MidiMessage::midiStop());
 }
 
 void MainComponent::setUpEmulator()
 {
     if (emulatorSetup.busy()) { setStatus ("The emulated Digitakt is being set up already."); return; }
-    if (! EmulatorLink::installed())
-    {
-        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Emulated Digitakt",
-           #if JUCE_WINDOWS
-            "The emulated Digitakt can be used from this editor on Linux and macOS only."
-           #else
-            "The emulator is a program of its own and is not installed yet.\n\n"
-            "Close the editor and run this in the folder you built it in:\n\n"
-            "    ./build.sh emulator\n\n"
-            "Then come back here to add the Digitakt's operating system, which is "
-            "Elektron's and which you download from their website."
-           #endif
-            , {}, this);
-        return;
-    }
     chooser = std::make_unique<juce::FileChooser> ("Choose the Digitakt OS file from elektron.se (.syx)",
-                                                   juce::File::getSpecialLocation (juce::File::userHomeDirectory), "*.syx");
+                                                   EmulatedDigitakt::whereToLook(), "*.syx");
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [this] (const juce::FileChooser& fc)
-        { if (fc.getResult() != juce::File()) addEmulatorFirmware (fc.getResult(), false); });
+    {
+        const auto file = fc.getResult();
+        if (file == juce::File()) return;
+        offerEmulatorOs (file);
+    });
 }
 
-void MainComponent::addEmulatorFirmware (const juce::File& syx, bool untested)
+/** Asks first where unsaved work on the emulated Digitakt would be lost. */
+void MainComponent::offerEmulatorOs (const juce::File& file)
 {
-    setStatus ("Setting up the emulated Digitakt - about half a minute...");
-    emulatorSetup.start (syx, untested,
-        [this] (const juce::String& line) { setStatus ("Setting up the emulated Digitakt: " + line); },
-        [this, syx] (int code, const juce::String& all)
+    if (emulatorSetup.busy()) { setStatus ("The emulated Digitakt is being set up already."); return; }
+    if (! midi.emulatorOpen() && ! EmulatedDigitakt::hasSession()) { setUpEmulator (file); return; }
+    auto* above = settingsWindow != nullptr ? static_cast<juce::Component*> (settingsWindow.get()) : this;
+    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Emulated Digitakt", EmulatedDigitakt::aboutChangingOs(), "Change", "Cancel", above,
+        juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), file] (int ok) { if (ok != 0 && safe != nullptr) safe->setUpEmulator (file); }));
+}
+
+void MainComponent::setUpEmulator (const juce::File& file)
+{
+    if (midi.emulatorOpen())            // it runs: on with the other one
+    {
+        if (const auto r = EmulatedDigitakt::addOs (file); r.failed())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Emulated Digitakt", r.getErrorMessage(), {}, this);
+        else
+            midi.emulator.instrument.changeOs();
+        return;
+    }
+    setStatus ("Setting up the emulated Digitakt...");
+    emulatorSetup.start (file,
+        [this] (const juce::String& line) { setStatus (line); },
+        [this] (const juce::String& problem)
+    {
+        if (problem.isNotEmpty())
         {
-            if (code == EmulatorSetup::needsYes)
-            {
-                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Emulated Digitakt",
-                    "The emulator's authors have not tried this version of the Digitakt OS. "
-                    "It may work or not; nothing can break by trying. They use version 1.53.\n\nTry it?",
-                    "Try it", "Cancel", this, juce::ModalCallbackFunction::create ([this, syx] (int ok)
-                    { if (ok != 0) addEmulatorFirmware (syx, true); else setStatus ("Not set up."); }));
-                return;
-            }
-            if (code != 0)
-            {
-                setStatus ("The emulated Digitakt could not be set up.", true);
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Emulated Digitakt",
-                    "This file could not be set up:\n\n" + all.trim().getLastCharacters (800), {}, this);
-                return;
-            }
-            refreshMidiPorts();
-            setStatus ("The emulated Digitakt is ready: Tools > Emulated Digitakt, or choose it as MIDI output.");
-        });
+            setStatus ("The emulated Digitakt could not be set up.", true);
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Emulated Digitakt", problem, {}, this);
+            return;
+        }
+        refreshMidiPorts();
+        setStatus ("The emulated Digitakt is ready: Tools > Emulated Digitakt, or choose it as MIDI output.");
+        // Whoever sets it up wants to see it, unless that was done in the settings.
+        if (const int i = DigitaktMidi::indexOfEmulator (outputs); i >= 0 && settingsWindow == nullptr && outputPortBox.getSelectedItemIndex() < 0) openOutputPort (i);
+    });
 }
 
 void MainComponent::refreshMidiPorts()
@@ -835,6 +920,7 @@ void MainComponent::timerCallback()
     updateLengthField();
     updateTempoField();
     updateWindowTitle();
+    stopEmulatorIfAlone();
 
     // Link can start the pattern from elsewhere.
     if (engine.isPlaying())
@@ -1006,7 +1092,16 @@ void MainComponent::queuePatternForChain (int patternIndex)
     if (patternIndex < 0 || patternIndex >= (int) dumps.size()) return;
     if (! dumps[(size_t) patternIndex].patternKit.has_value()) return;
 
-    engine.queuePattern (*dumps[(size_t) patternIndex].patternKit, groove);
+    auto kit = *dumps[(size_t) patternIndex].patternKit;
+    auto g = groove;
+    if (patternIndex != activeDumpIndex)
+    {
+        // Swing and the like are for all of them, lengths each one's own.
+        for (auto& t : g.tracks) t.length = 0;
+        g.restart = 0;
+        dtk::takeTrackLengths (kit, g);
+    }
+    engine.queuePattern (kit, g);
 }
 
 void MainComponent::handlePatternWrapped()
@@ -1023,6 +1118,16 @@ void MainComponent::handlePatternWrapped()
     if (remotePanel.followEnabled())
         if (next < (int) dumps.size())
             sendProgramChange (dumps[(size_t) next].index + 1);
+}
+
+/** The instrument changes its pattern along with the Slot field. */
+void MainComponent::followSlot (int index)
+{
+    if (! remotePanel.followEnabled() || midi.rawOutput() == nullptr) { followedSlot = -1; return; }
+    // While a chain plays, the instrument goes by that.
+    if (index == followedSlot || (chain.enabled && ! chain.empty() && engine.isPlaying())) return;
+    followedSlot = index;
+    midi.rawOutput()->sendMessageNow (juce::MidiMessage::programChange (programChannel, juce::jlimit (0, 127, index)));
 }
 
 void MainComponent::externalMidiChanged (bool enabled, int baseChannel)
@@ -1066,7 +1171,7 @@ void MainComponent::liveMidiReceived (const juce::MidiMessage& m)
 void MainComponent::remoteConfigChanged (SequencerEngine::RemoteConfig c)
 {
     engine.setRemoteConfig (c);
-    if (c.enabled)
+    if (c.enabled && ! midi.emulatorOpen())
         setStatus ("Driving the Digitakt: clock and trigs go out on channels "
                    + juce::String (c.firstTrackChannel) + "-"
                    + juce::String (juce::jmin (16, c.firstTrackChannel + 7))
@@ -1099,6 +1204,8 @@ void MainComponent::autoSendNow()
     if (d == nullptr || ! midi.outputOpen()) return;
 
     d->refreshContent();
+    if (midi.emulatorOpen()) { sendToEmulator(); return; }
+
     juce::String error, via;
     if (midi.send (*d, error, &via))
         setStatus ("Auto-sent to slot " + juce::String (d->index) + " via " + via
@@ -1114,10 +1221,7 @@ void MainComponent::sendProgramChange (int patternSlot)
     auto* out = midi.rawOutput();
     if (out == nullptr) { setStatus ("No MIDI output is open.", true); return; }
 
-    const auto cfg = engine.remoteConfig();
-    // Program change goes on the instrument's PROGRAM CH IN channel, which
-    // defaults to the auto channel; the track base is the best guess we have.
-    const int channel = juce::jlimit (1, 16, cfg.firstTrackChannel);
+    constexpr int channel = programChannel;
     out->sendMessageNow (juce::MidiMessage::programChange (channel, patternSlot - 1));
 
     setStatus ("Sent program change " + juce::String (patternSlot - 1)
@@ -1196,7 +1300,7 @@ void MainComponent::showSettings()
     struct Window : juce::DocumentWindow
     {
         Window (MainComponent& o)
-            : DocumentWindow ("Settings", panelBg, DocumentWindow::closeButton), owner (o) {}
+            : DocumentWindow ("Settings", panelBg, DocumentWindow::closeButton, false), owner (o) {}
         void closeButtonPressed() override
         {
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (&owner)]
@@ -1225,12 +1329,25 @@ void MainComponent::showSettings()
 
     settingsWindow = std::make_unique<Window> (*this);
     settingsWindow->setUsingNativeTitleBar (true);
-    settingsWindow->setContentOwned (view.release(), true);
+    if (host == nullptr)
+    {
+        auto pages = std::make_unique<juce::TabbedComponent> (juce::TabbedButtonBar::TabsAtTop);
+        pages->setTabBarDepth (28);
+        pages->setOutline (0);
+        pages->setSize (view->getWidth(), view->getHeight() + pages->getTabBarDepth());
+        pages->addTab ("Sound", panelBg, view.release(), true);
+        pages->addTab ("Emulator", panelBg, new EmulatorSettings ([this] (const juce::File& f) { offerEmulatorOs (f); }), true);
+        settingsWindow->setContentOwned (pages.release(), true);
+    }
+    else settingsWindow->setContentOwned (view.release(), true);        // digiemu is its own plugin there
     settingsWindow->setResizable (false, false);
     settingsWindow->addKeyListener (shortcutListener());
     settingsWindow->centreAroundComponent (this, settingsWindow->getWidth(),
                                            settingsWindow->getHeight());
+    // On the screen only now: X11 may still answer for a size it had before.
+    settingsWindow->addToDesktop();
     settingsWindow->setVisible (true);
+    showAppIcon (*settingsWindow);
 }
 
 void MainComponent::soundSettingsChanged()
@@ -1664,7 +1781,10 @@ void MainComponent::saveFile (bool saveAs)
     auto write = [this] (const juce::File& file)
     {
         if (auto* d = activeDump()) d->refreshContent();
-        const auto bytes = dtk::buildSysExFile (dumps);
+        auto out = dumps;
+        if (activeDumpIndex >= 0 && activeDumpIndex < (int) out.size())
+            out[(size_t) activeDumpIndex] = dtk::withTrackLengths (out[(size_t) activeDumpIndex], groove);
+        const auto bytes = dtk::buildSysExFile (out);
         if (file.replaceWithData (bytes.data(), bytes.size()))
         {
             currentFile = file;
@@ -1743,6 +1863,21 @@ void MainComponent::sendToDevice()
         return;
     }
 
+    if (midi.emulatorOpen())
+    {
+        auto* d = activeDump();
+        if (d == nullptr) return;
+        d->refreshContent();
+        const auto plan = emulatorSend::plan (dtk::withTrackLengths (*d, groove), pool);
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Send to the emulated Digitakt",
+            "This replaces " + plan.pattern + " in the project that is open on it, " + plan.withSamples() + "."
+            + (plan.samples.empty() ? "" : "\n\nThe samples go into the same slots of that project as they have here. "
+                                           "What was in those slots stays on its +Drive."),
+            "Send", "Cancel", nullptr,
+            juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this)] (int ok) { if (ok != 0 && safe != nullptr) safe->sendToEmulator(); }));
+        return;
+    }
+
     const bool twoParts = editor->patternKit().isLong();
 
     juce::AlertWindow::showOkCancelBox (
@@ -1751,12 +1886,7 @@ void MainComponent::sendToDevice()
         juce::String (twoParts
             ? "A Digitakt pattern holds 64 steps, so this one goes over as two "
               "patterns: steps 1-64 now, then 65-128 into the next slot.\n\n" : "")
-        + (midi.emulatorOpen()
-            ? "In the window of the emulated Digitakt:\n\n"
-              "  SETTINGS > SYSEX DUMP > SYSEX RECEIVE > PATTERN, choose the\n"
-              "  target slot, and check the screen reads WAITING DATA.\n\n"
-              "It arrives over a MIDI cable, which takes about ten seconds.\n\n"
-            : "On the Digitakt:\n\n"
+        + ("On the Digitakt:\n\n"
               "  1. SETTINGS > SYSTEM > USB CONFIG = USB MIDI (not Overbridge)\n"
               "  2. SETTINGS > MIDI CONFIG > PORT CONFIG > INPUT FROM = MIDI+USB\n"
               "     This one is saved per project and a new project defaults to\n"
@@ -1771,6 +1901,26 @@ void MainComponent::sendToDevice()
         }));
 }
 
+/** With its samples, and without any menu on the other side. */
+void MainComponent::sendToEmulator()
+{
+    auto* d = activeDump();
+    if (d == nullptr || ! midi.emulatorOpen()) return;
+    if (midi.emulator.instrument.taking()) { setStatus ("The emulated Digitakt is still taking the last one."); return; }
+
+    d->refreshContent();
+    auto plan = emulatorSend::plan (dtk::withTrackLengths (*d, groove), pool);
+    const auto what = plan.pattern.replaceSection (0, 1, "P") + " " + plan.withSamples();
+    setStatus ("Sending " + plan.pattern + " " + plan.withSamples() + "...");
+    midi.emulator.instrument.take (std::move (plan.samples), std::move (plan.dumps),
+        [safe = juce::Component::SafePointer<MainComponent> (this), what] (const juce::String& problem)
+        {
+            if (safe == nullptr) return;
+            if (problem.isNotEmpty()) safe->setStatus ("Sending failed: " + problem, true);
+            else safe->setStatus (what + (what.startsWith ("Patterns") ? " are" : " is") + " sent. Save the project on the Digitakt to keep it.");
+        });
+}
+
 void MainComponent::sendFirstHalf()
 {
     auto* d = activeDump();
@@ -1778,7 +1928,7 @@ void MainComponent::sendFirstHalf()
 
     d->refreshContent();
     juce::String error, via;
-    if (! midi.send (*d, error, &via)) { setStatus ("send failed: " + error, true); return; }
+    if (! midi.send (dtk::withTrackLengths (*d, groove), error, &via)) { setStatus ("send failed: " + error, true); return; }
 
     setStatus (juce::String ((int) d->toBytes().size())
                + " bytes sent to slot " + juce::String (d->index)
@@ -1787,7 +1937,7 @@ void MainComponent::sendFirstHalf()
                  "If it still says WAITING DATA, check MIDI CONFIG "
                  "> PORT CONFIG > INPUT FROM includes USB.");
 
-    if (groove.anyTrackLengths())
+    if (groove.anyTrackLengths() && d->patternKit.has_value() && ! dtk::canCarryTrackLengths (*d->patternKit))
         setStatus (statusLabel.getText() + " Track lengths are not in the upload: set them "
                    "on the Digitakt with FUNC+PAGE, then FUNC+YES.");
 
@@ -1847,6 +1997,7 @@ void MainComponent::toggleReceive()
         {
             auto parsed = dtk::parseSysExFile (data);
             currentFile = juce::File();
+            groove = dtk::Groove {};       // the last pattern's is not this one's
             loadDumps (std::move (parsed), "Received dump");
         }
         catch (const std::exception& e)
@@ -2428,7 +2579,7 @@ void MainComponent::deviceVersionKnown (const juce::String& build,
         return;
     }
 
-    deviceStorageVersion = versions->patternAndKit;
+    deviceStorageVersion = midi.deviceStorageVersion = versions->patternAndKit;
 
     juce::String note = "Digitakt OS " + osVersion + " writes pattern storage "
                         "version " + juce::String (deviceStorageVersion)
@@ -2540,6 +2691,7 @@ void MainComponent::dumpsComplete (std::vector<dtk::ElkDump> received)
     }
 
     currentFile = juce::File();
+    if (patterns > 0) groove = dtk::Groove {};
     loadDumps (std::move (received), "Downloaded");
 
     juce::String note = juce::String (patterns) + " pattern(s) downloaded";

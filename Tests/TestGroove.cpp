@@ -5,6 +5,7 @@
 */
 
 #include "Groove.h"
+#include "TrackLengths.h"
 #include "UndoHistory.h"
 
 #include <cmath>
@@ -15,6 +16,8 @@
 using namespace dtk;
 
 static int failures = 0, checks = 0;
+
+static bool same16 (const PatternKit& pk) { return ! pk.pattern.hasTrackLengths() && pk.pattern.length() == 16; }
 
 static void check (bool ok, const std::string& what)
 {
@@ -340,6 +343,71 @@ int main()
         h.recordBeforeChange (3, t + std::chrono::milliseconds (10));
         check (h.undoDepth() == 1,
                "an edit straight after an undo is recorded, not coalesced away");
+    }
+
+    // Lengths per track, between the Digitakt's fields and the groove.
+    {
+        auto pk = blankPatternKit (10);
+        std::vector<int> n (16, 16);
+        n[4] = 10; n[6] = 12;
+        pk.pattern.setTrackLengths (n, 0);
+        const auto original = makePatternKitDump (pk, 0);
+        check (pk.pattern.hasTrackLengths() && pk.pattern.length() == 16 && pk.pattern.masterLength() == 0,
+               "the longest track is the pattern's length, M.LEN is INF");
+
+        Groove g;
+        g.swing = 60.0;
+        check (takeTrackLengths (pk, g) && g.tracks[4].length == 10 && g.tracks[6].length == 12
+               && g.tracks[0].length == 0 && g.restart == 0 && same16 (pk), "they move into the groove");
+        check (g.swing == 60.0, "which keeps the rest");
+        check (withTrackLengths (makePatternKitDump (pk, 0), g).toBytes() == original.toBytes(),
+               "and go back byte for byte");
+
+        g.tracks[4].length = 7;
+        g.restart = 128;
+        const auto sent = withTrackLengths (makePatternKitDump (pk, 0), g);
+        const auto& p = sent.patternKit->pattern;
+        check (p.trackLength (4) == 7 && p.trackLength (0) == 16 && p.masterLength() == 128, "changes go along");
+        check (sent.content == sent.patternKit->toBytes(), "in what is really sent");
+
+        auto plain = blankPatternKit (9);
+        const auto before = makePatternKitDump (plain, 0).toBytes();
+        Groove none;
+        check (! takeTrackLengths (plain, none) && none.isDefault()
+               && withTrackLengths (makePatternKitDump (plain, 0), none).toBytes() == before,
+               "a pattern without them stays as it is");
+        auto equal = blankPatternKit (9);
+        equal.pattern.setTrackLengths (std::vector<int> (16, 64), 0);
+        const auto was = makePatternKitDump (equal, 0).toBytes();
+        Groove e;
+        takeTrackLengths (equal, e);
+        check (! e.anyTrackLengths() && withTrackLengths (makePatternKitDump (equal, 0), e).toBytes() == was,
+               "PER TRACK with equal lengths stays PER TRACK");
+        check (! canCarryTrackLengths (blankPatternKit (8)), "an older format has no place for them");
+
+        // M.LEN
+        check (Groove::stepFor (12, 0, 0, 128, 16) == 8 && Groove::stepFor (12, 128, 0, 128, 16) == 0
+               && Groove::stepFor (12, 128, 0, 127, 16) == 7, "a restart brings a track back to its first step");
+        check (Groove::stepFor (0, 0, 5, 99, 16) == 5 && Groove::stepFor (0, 24, 8, 24, 16) == 0,
+               "those that follow the pattern, too");
+        Groove m;
+        m.tracks[1].length = 12;
+        check (m.passesUntilAligned (16) == 3, "without one, three passes");
+        m.restart = 32;
+        check (m.passesUntilAligned (16) == 2, "with one every 32 steps, two");
+        m.restart = 24;
+        check (m.passesUntilAligned (16) == 3, "every 24 steps, three: the pattern has to end there as well");
+        m.restart = 64;
+        check (m.passesUntilAligned (16) == 4, "every 64, four: after three it is cut short");
+        m.restart = 96;
+        check (m.passesUntilAligned (16) == 3, "every 96, three: that is twice round");
+        m.tracks[1].length = 7;
+        m.restart = 64;
+        m.perTrack = true;
+        Groove back;
+        check (m.passesUntilAligned (16, 5) == 4, "also where the lengths alone would take too long");
+        check (Groove::parse (m.serialise(), back) && back.restart == 64 && back.perTrack && ! back.isDefault(),
+               "the sidecar keeps both");
     }
 
     std::cout << "\n" << (checks - failures) << "/" << checks << " passed\n";

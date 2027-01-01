@@ -12,7 +12,7 @@ namespace
     /** A bar with pointed ends, the way the segments of a real display meet. */
     juce::Path segment (juce::Point<float> a, juce::Point<float> b, float w)
     {
-        const bool flat = a.y == b.y;
+        const bool flat = juce::exactlyEqual (a.y, b.y);
         const float h = w * 0.5f, gap = 0.7f;
         juce::Path p;
         if (flat)

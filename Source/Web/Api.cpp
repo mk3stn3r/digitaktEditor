@@ -1,5 +1,6 @@
 #include "Api.h"
 
+#include "AppIconData.h"
 #include "WebPage.h"
 
 namespace
@@ -24,9 +25,17 @@ HttpResponse Api::handle (const HttpRequest& r)
 {
     if (r.method == "GET" && r.path == "/")
         return HttpResponse::text (juce::String::fromUTF8 (webPage), "text/html; charset=utf-8");
+    if (r.method == "GET" && r.path == "/icon.png")
+    {
+        HttpResponse icon;
+        icon.type = "image/png";
+        icon.body.append (appIcon, (size_t) appIconSize);
+        return icon;
+    }
     if (r.method == "GET" && r.path == "/state")
         return HttpResponse::text (juce::JSON::toString (state (r.query["rev"].getIntValue()), true));
     if (r.method == "GET" && r.path.startsWith ("/export/")) return exported (r);
+    if (r.path.startsWith ("/emulator")) return emulator (r);
     if (r.method == "POST" && r.path == "/do")
     {
         const auto v = juce::JSON::parse (r.body.toString());
@@ -73,6 +82,7 @@ juce::var Api::state (int knownRevision)
     o->setProperty ("outputs", outs);
     o->setProperty ("inputs", ins);
     o->setProperty ("output", session.outputIndex);
+    o->setProperty ("emulator", session.emulatorOn());
     o->setProperty ("input", session.inputIndex);
     o->setProperty ("downloading", session.downloading());
     o->setProperty ("receiving", session.receiving());
@@ -101,6 +111,7 @@ juce::var Api::patternState()
     o->setProperty ("name", juce::String (p->name()).trim());
     o->setProperty ("length", p->length());
     o->setProperty ("swing", g.swing);
+    o->setProperty ("restart", g.restart);
     o->setProperty ("slot", session.dump() != nullptr ? session.dump()->index : 0);
     o->setProperty ("isLong", pk.isLong());
 
@@ -228,6 +239,90 @@ void Api::command (const juce::var& c)
         if (session.outputIndex < 0) session.say ("Choose a MIDI output first.", true);
         else                         session.send (value);
     }
+}
+
+//==============================================================================
+/** The emulated Digitakt's front: GET asks for it, POST presses keys first. */
+HttpResponse Api::emulator (const HttpRequest& r)
+{
+    auto& device = session.emulated();
+    const bool post = r.method == "POST";
+    if (post && (r.path == "/emulator/os" || r.path == "/emulator/sample"))
+    {
+        const auto name = juce::File::createLegalFileName (
+            r.query["name"].replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false)).trim();
+        if (r.path == "/emulator/os")
+        {
+            const juce::TemporaryFile temp (".syx");
+            temp.getFile().replaceWithData (r.body.getData(), r.body.getSize());
+            if (const auto result = EmulatedDigitakt::addOs (temp.getFile()); result.failed()) session.say (result.getErrorMessage(), true);
+            else if (const auto problem = session.switchEmulatorOn(); problem.isNotEmpty())    session.say (problem, true);
+        }
+        else
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("digitakt-web", "");
+            const auto file = folder.getChildFile (name);
+            if (name.isEmpty() || name.startsWithChar ('.') || folder.createDirectory().failed()
+                || ! file.replaceWithData (r.body.getData(), r.body.getSize()))
+                session.say ("Could not take " + name, true);
+            else
+                waiting.add (file);
+            // All of them at once.
+            if (r.query["last"] == "1" && ! waiting.isEmpty())
+                device.addSamples (waiting, [this, files = waiting] (const juce::String& said)
+                {
+                    for (const auto& f : files) f.getParentDirectory().deleteRecursively();
+                    session.say (said);
+                });
+            if (r.query["last"] == "1") waiting.clear();
+        }
+        ++session.changes;
+    }
+    else if (post && r.path == "/emulator")
+    {
+        const auto events = juce::JSON::parse (r.body.toString());
+        if (const auto* list = events.getArray())
+            for (const auto& e : *list)
+            {
+                const auto what = e[0].toString();
+                const int number = e[1], value = e[2];
+                if (what == "key" && number > 0 && number < digiemu::numKeys) device.key (number, value != 0);
+                if (what == "turn" && number >= 0 && number < digiemu::numKnobs) device.turn (number, juce::jlimit (-50, 50, value));
+                if (what == "power")
+                {
+                    if (number == 0) session.switchEmulatorOff();
+                    else if (const auto problem = session.switchEmulatorOn(); problem.isNotEmpty()) session.say (problem, true);
+                    ++session.changes;
+                }
+            }
+    }
+    else if (r.method != "GET" || r.path != "/emulator") return HttpResponse::text ("Nothing here", "text/plain", 404);
+
+    device.picture (picture);
+    juce::var v;
+    auto* o = object (v);
+    o->setProperty ("on", session.emulatorOn());
+    o->setProperty ("running", device.state() == EmulatedDigitakt::State::running);
+    o->setProperty ("hasOs", EmulatedDigitakt::hasOs());
+    o->setProperty ("text", device.text());
+    o->setProperty ("number", (int) picture.number);
+    if ((int) picture.number != r.query["have"].getIntValue())
+    {
+        juce::String dots;
+        for (const auto& row : picture.screen)
+            for (size_t x = 0; x < row.size(); x += 4)
+                dots << juce::String::toHexString (row[x] * 8 + row[x + 1] * 4 + row[x + 2] * 2 + row[x + 3]);
+        o->setProperty ("screen", dots);
+        juce::Array<juce::var> lights;
+        for (int k = 0; k < digiemu::numKeys; ++k)
+        {
+            const int led = digiemu::Digitakt::ledOf (k);
+            lights.add (led >= 0 ? (int) (picture.leds[(size_t) led] & 0xffffff) : 0);
+        }
+        for (int i = 0; i < 4; ++i) lights.add ((int) (picture.leds[(size_t) (43 - i)] & 0xffffff));
+        o->setProperty ("lights", lights);
+    }
+    return HttpResponse::text (juce::JSON::toString (v, true));
 }
 
 //==============================================================================

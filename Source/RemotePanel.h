@@ -43,6 +43,9 @@ public:
     void setLocalAudio (bool on)
         { localAudioToggle.setToggleState (on, juce::dontSendNotification); }
     void setConnected (bool midiOutOpen, const juce::String& portName);
+    /** The emulated Digitakt has come up: it gets everything there is, until
+        it is disconnected. What is unticked after that stays unticked. */
+    void joinEmulator();
     bool autoSendEnabled() const { return autoSendToggle.getToggleState(); }
     /** Whether the instrument should follow the editor's pattern changes. */
     bool followEnabled() const { return followToggle.getToggleState(); }
@@ -57,6 +60,7 @@ private:
     void pushConfig();
 
     Listener* listener = nullptr;
+    bool emulated = false, followedBefore = false;
 
     juce::Label  connectionLabel;
 

@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace dtk
 {
 
 namespace
 {
+    /** Exactly equal, on purpose: is it still the untouched default? */
+    bool same (double a, double b) { return std::equal_to<double>() (a, b); }
     double clamp01 (double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
     double clampPos (double v, double hi) { return v < 0.0 ? 0.0 : (v > hi ? hi : v); }
 }
@@ -15,9 +18,9 @@ namespace
 //==============================================================================
 bool Envelope::isDefault() const
 {
-    return attack == 0.0 && decay == 0.0 && sustain == 1.0 && release == 0.0
-        && startPoint == 0.0 && endPoint == 1.0
-        && fadeIn == 0.0 && fadeOut == 0.0;
+    return same (attack, 0.0) && same (decay, 0.0) && same (sustain, 1.0) && same (release, 0.0)
+        && same (startPoint, 0.0) && same (endPoint, 1.0)
+        && same (fadeIn, 0.0) && same (fadeOut, 0.0);
 }
 
 Envelope Envelope::clamped (Envelope e)
@@ -90,8 +93,8 @@ std::vector<float> applyEnvelope (const std::vector<float>& in,
     const size_t length = out.size();
 
     // --- ADSR ---------------------------------------------------------------
-    if (! (env.attack == 0.0 && env.decay == 0.0
-           && env.sustain == 1.0 && env.release == 0.0))
+    if (! (same (env.attack, 0.0) && same (env.decay, 0.0)
+           && same (env.sustain, 1.0) && same (env.release, 0.0)))
     {
         const size_t attackFrames  = (size_t) (env.attack * sampleRate);
         const size_t decayFrames   = (size_t) (env.decay * sampleRate);

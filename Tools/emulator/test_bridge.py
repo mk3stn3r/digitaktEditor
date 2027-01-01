@@ -14,6 +14,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bridge                                           # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -35,8 +38,9 @@ class Bridge(unittest.TestCase):
 
     def tearDown(self):
         self.sock.close()
-        self.assertEqual(self.proc.wait(20), 0,
-                         open(os.path.join(self.home, 'bridge.log')).read())
+        rc = self.proc.wait(20)
+        with open(os.path.join(self.home, 'bridge.log')) as log:
+            self.assertEqual(rc, 0, log.read())
 
     def pump(self, seconds, until=lambda: False):
         end = time.time() + seconds
@@ -75,13 +79,14 @@ class Bridge(unittest.TestCase):
         self.pump(30, lambda: 'running' in self.states)
         self.assertEqual(self.states, ['starting', 'running'])
 
-        # A dump the size of a third of a pattern, at the speed of a cable.
+        # A dump the size of a sixth of a pattern, at eight times a cable's speed.
         dump = b'\xf0' + bytes(i & 0x7F for i in range(5000)) + b'\xf7'
         t0 = time.time()
         self.midi_out(dump)
         self.pump(6, lambda: len(self.midi) >= len(dump))
         self.assertEqual(bytes(self.midi), dump)
-        self.assertGreater(time.time() - t0, 1.4)
+        self.assertGreater(time.time() - t0, 0.15)
+        self.assertLess(time.time() - t0, 1.0)
 
         # Notes keep their distance although they are sent at once.
         del self.midi[:], self.times[:]
@@ -104,6 +109,66 @@ class Bridge(unittest.TestCase):
         self.send(b'Q')
         self.pump(5, lambda: 'stopped' in self.states)
         self.assertEqual(self.states[-1], 'stopped')
+
+
+class Memory:
+    """Just enough of Unicorn for the functions that patch memory."""
+
+    def __init__(self, base, size):
+        self.base, self.data = base, bytearray(size)
+
+    def mem_read(self, at, n):
+        return self.data[at - self.base:at - self.base + n]
+
+    def mem_write(self, at, data):
+        self.data[at - self.base:at - self.base + len(data)] = data
+
+
+class Mending(unittest.TestCase):
+    NONE = 0xFFFFFFFF
+
+    def heap(self, orders=20):
+        """A heap of 16 bytes << orders with two free blocks."""
+        base = bridge.HEAP + 0x100
+        heads = base + (16 << orders)
+        m = Memory(bridge.HEAP, 0x100 + (16 << orders) + 0x100)
+        m.mem_write(bridge.HEAP, struct.pack('>5I', 1, base, 0, heads, orders))
+        lists = [self.NONE] * (orders + 1)
+        lists[4], lists[15] = 0x40, 0x28000
+        m.mem_write(heads, struct.pack('>%dI' % len(lists), *lists))
+        for order, block in ((4, 0x40), (15, 0x28000)):
+            m.mem_write(base + 16 * block, struct.pack('>3I', 1, self.NONE, self.NONE))
+            m.mem_write(base + 16 * (block + (1 << order)) - 4,
+                        struct.pack('>I', 1 << order))
+        return m, base + 16 * 0x28000
+
+    def test_a_sound_heap_is_left_alone(self):
+        m, _ = self.heap()
+        before = bytes(m.data)
+        self.assertEqual(bridge.mend_heap(m), 0)
+        self.assertEqual(bytes(m.data), before)
+
+    def test_what_the_first_start_wipes_comes_back(self):
+        m, block = self.heap()
+        before = bytes(m.data)
+        m.mem_write(block, bytes(0x80000))
+        self.assertEqual(bridge.mend_heap(m), 1)
+        self.assertEqual(bytes(m.data), before)
+
+    def test_another_version_is_not_touched(self):
+        m, block = self.heap()
+        m.mem_write(block, bytes(0x80000))
+        m.mem_write(bridge.HEAP, b'\x12\x34')
+        before = bytes(m.data)
+        self.assertEqual(bridge.mend_heap(m), 0)
+        self.assertEqual(bytes(m.data), before)
+
+    def test_the_third_give_is_found_by_its_caller(self):
+        m = Memory(0x40001000, 0x1000)
+        m.mem_write(0x40001840, bytes.fromhex(
+            '2f0240c246fc27002f2f00084ebafc8446c2'))
+        self.assertEqual(bridge.queue_give(m, 0x400017e0), 0x400014d2)
+        self.assertIsNone(bridge.queue_give(m, 0x40001900))
 
 
 if __name__ == '__main__':

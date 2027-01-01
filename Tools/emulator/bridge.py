@@ -127,37 +127,171 @@ class EditorOut:
         self.link.send(b'A', bytes(pcm))
         now = time.monotonic()
         self._until = max(self._until, now) + len(pcm) / 4 / self.rate
+        if not block:                   # the editor keeps no more than this
+            self._until = min(self._until, now + 0.25)
         while block and self._until - time.monotonic() > 0.2:
             if abort is not None and abort():
                 return
             time.sleep(0.02)
 
     def queued(self):
+        """Never none: digiemu would hold back 80 ms to fill up its buffer
+        again, and the editor, which has a buffer of its own, would run dry
+        because of that."""
+        return max(1, self._left())
+
+    def _left(self):
         left = self._until - time.monotonic()
         return max(0, int(left * self.rate / self.block + 0.999))
 
     def drain(self, abort=None):
-        while self.queued() and not (abort is not None and abort()):
+        while self._left() and not (abort is not None and abort()):
             time.sleep(0.02)
 
     def close(self):
         pass
 
 
+# OS 1.53's memory manager: its control block, and what it holds there.
+HEAP = 0x4020BB14
+
+
+def mend_heap(uc):
+    """Repair what OS 1.53's own first start damages. -> blocks mended.
+
+    With an empty +Drive it unpacks 512 KB of factory data into a buffer of
+    256 KB (0x400e5710), over the header of the free block behind it. On a
+    device that is gone with the next power-on. Here the first start is what
+    every session goes on from, and the next one to ask for that block - a
+    SysEx dump does - brought the whole user interface down.
+
+    A free block is in a list by size and starts with NOT (previous + next),
+    previous, next, all -1 when alone; its last word is its size. All of it
+    zero cannot be, so such a block is made one that is alone in its list.
+    """
+    word = lambda a: struct.unpack('>I', uc.mem_read(a, 4))[0]     # noqa: E731
+    NONE, mended = 0xFFFFFFFF, 0
+    try:
+        ready, base, _, heads, orders = struct.unpack('>5I', uc.mem_read(HEAP, 20))
+        if ready != 1 or orders != 20 or heads != base + (16 << orders):
+            return 0                    # another version keeps it elsewhere
+        for order in range(orders + 1):
+            block = word(heads + 4 * order)
+            if block == NONE or block >= 1 << orders:
+                continue
+            at = base + 16 * block
+            if uc.mem_read(at, 12) != bytes(12):
+                continue
+            uc.mem_write(at, struct.pack('>3I', 1, NONE, NONE))
+            uc.mem_write(at + (16 << order) - 4, struct.pack('>I', 1 << order))
+            mended += 1
+    except Exception as exc:                            # noqa: BLE001
+        print('[bridge] the heap was not looked at: %s' % exc, flush=True)
+    return mended
+
+
+def queue_give(uc, near):
+    """-> the function that gives a semaphore for the OS's message queues, or
+    None. digiemu does not know it. Behind give_b there is a small function
+    that does nothing but call it with interrupts off: move.l d2,-(sp);
+    move sr,d2; move #$2700,sr; move.l 8(sp),-(sp); jsr d16(pc)."""
+    if near is None:
+        return None
+    code = bytes(uc.mem_read(near, 0x200))
+    at = code.find(bytes.fromhex('2f0240c246fc27002f2f00084eba'))
+    if at < 0:
+        return None
+    pc = at + 14
+    return near + pc + struct.unpack('>h', code[pc:pc + 2])[0]
+
+
+def waits_are_real(build):
+    """digiemu ends waits for hardware it does not have by pretending that it
+    answered ("unblock" in emu/longrun.py), and lists those it must leave
+    alone. The OS's task for incoming MIDI is not on that list: nothing ever
+    woke it. Once a message does, its next wait would end at once, for ever,
+    and nothing of lower priority would run again. So: a semaphore that has
+    been given for real has somebody who gives it, and is left alone from then
+    on. -> `build` with that added."""
+    def built(*args, **kwargs):
+        result = build(*args, **kwargs)
+        m, ev, at = result[0], result[1], result[5]
+        skip = ev.get('unblock_skip')
+        if skip is not None:
+            from unicorn.m68k_const import UC_M68K_REG_A7
+            from emu import config, symbols
+            with open(config.main_image(), 'rb') as image:
+                profile = symbols.resolve(image.read())
+            gives = {profile.give, profile.give_b} - {None}
+            third = queue_give(m.uc, profile.give_b)
+            if third:
+                gives.add(third)
+            else:
+                print('[bridge] incoming MIDI may stall this version',
+                      flush=True)
+
+            def given(uc, address, size, data):
+                sp = uc.reg_read(UC_M68K_REG_A7)
+                skip.add(struct.unpack('>I', uc.mem_read(sp + 4, 4))[0])
+            for give in gives:
+                at(give, given)
+        return result
+    return built
+
+
+class Speed:
+    """Says so when this computer cannot keep up, which is heard as gaps."""
+
+    SECONDS, ENOUGH = 5.0, 0.97
+
+    def __init__(self, link, name):
+        self.link, self.name = link, name
+        self.since = None
+        self.slow = 0
+
+    def look(self, emulated):
+        now = time.monotonic()
+        if self.since is None:
+            self.since = now, emulated
+            return
+        seconds = now - self.since[0]
+        if seconds < self.SECONDS:
+            return
+        speed = (emulated - self.since[1]) / seconds
+        self.since = now, emulated
+        was = self.slow >= 2
+        self.slow = self.slow + 1 if speed < self.ENOUGH else 0
+        if self.slow == 2:
+            self.link.status('running', '%s, but at %d %% of its speed. This '
+                             'computer is too busy, so the sound has gaps.'
+                             % (self.name, 100 * speed))
+        elif was and not self.slow:
+            self.link.status('running', self.name)
+
+
 def attach(link, headless):
     """Add the MIDI port, the audio path and quitting to digiemu's classes."""
-    from emu import audioout, gui
+    from emu import audioout, gui, snapshot
     import midi_port
+
+    # A saved session counts its instructions, and is refused when that does
+    # not fit 32 bits: after 67 seconds of playing. It is an ordinary number.
+    def is_int(value, low=0, high=(1 << 63) - 1):
+        return type(value) is int and low <= value <= high
+    snapshot._is_int = is_int
 
     EditorOut.link = link
     audioout.WaveOut = EditorOut
-    speed = float(os.environ.get('DIGITAKT_MIDI_SPEED') or 1)
+    speed = float(os.environ.get('DIGITAKT_MIDI_SPEED') or 8)
 
     drain, save = gui.Emulator._drain_input, gui.Emulator._save_session
 
     def drain_input(self, m, profile, pc):
         port = getattr(self, '_midi_port', None)
         if port is None:
+            mended = mend_heap(m.uc)
+            if mended:
+                print('[bridge] mended %d free blocks' % mended, flush=True)
             ips = lambda: self._pits.sources[0].ips                # noqa: E731
             port = self._midi_port = midi_port.MidiPort(
                 m, ips, lambda data: link.send(b'M', data), speed=speed)
@@ -171,10 +305,17 @@ def attach(link, headless):
                 port.feed(data, now + int(ahead * ips()) if ahead > 0 else 0)
             self._midi_anchor = (self._pits.now, self._paced)
             link.on_midi = arrived
-            link.status('running', '%s %s' % (
-                getattr(self.device, 'name', 'Digitakt'),
-                getattr(self.firmware, 'version', '')))
+            name = '%s %s' % (getattr(self.device, 'name', 'Digitakt'),
+                              getattr(self.firmware, 'version', ''))
+            self._speed = Speed(link, name)
+            link.status('running', name)
+        # Time that was lost is lost. Catching up with all of it would only
+        # keep the computer busy and send the editor sound it has to skip.
+        behind = time.time() - self._pace_t0 - self._paced
+        if behind > 0.25:
+            self._pace_t0 += behind - 0.05
         self._midi_anchor = (self._pits.now, self._paced)
+        self._speed.look(self._paced)
         return drain(self, m, profile, pc)
 
     def save_session(self, *args):
@@ -183,6 +324,7 @@ def attach(link, headless):
             port.leave_registers()
         return save(self, *args)
 
+    gui.build = waits_are_real(gui.build)
     gui.Emulator._drain_input = drain_input
     gui.Emulator._save_session = save_session
 

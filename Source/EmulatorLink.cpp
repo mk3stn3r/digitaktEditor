@@ -2,44 +2,7 @@
 
 #include <cmath>
 
-#include "AppFolder.h"
 #include "Log.h"
-
-//== installation ==============================================================
-juce::File EmulatorLink::folder()
-{
-    const auto other = juce::SystemStats::getEnvironmentVariable ("DIGITAKT_EMULATOR", {});
-    return other.isNotEmpty() ? juce::File (other) : appFolder().getChildFile ("emulator");
-}
-
-static juce::File python()
-{
-   #if JUCE_WINDOWS
-    return EmulatorLink::folder().getChildFile ("venv/Scripts/python.exe");
-   #else
-    return EmulatorLink::folder().getChildFile ("venv/bin/python");
-   #endif
-}
-
-bool EmulatorLink::installed()
-{
-    return python().exists() && folder().getChildFile ("bridge/bridge.py").existsAsFile();
-}
-
-bool EmulatorLink::ready()
-{
-    return installed() && folder().getChildFile ("data/ready").existsAsFile();   // bridge.py writes it
-}
-
-juce::StringArray EmulatorLink::command (const juce::StringArray& arguments)
-{
-    juce::StringArray c { python().getFullPathName(),
-                          folder().getChildFile ("bridge/bridge.py").getFullPathName(),
-                          "--digiemu", folder().getChildFile ("digiemu").getFullPathName(),
-                          "--home",    folder().getChildFile ("data").getFullPathName() };
-    c.addArray (arguments);
-    return c;
-}
 
 //== sending ===================================================================
 struct EmulatorLink::Out : MidiOut
@@ -47,11 +10,10 @@ struct EmulatorLink::Out : MidiOut
     explicit Out (EmulatorLink& l) : link (l) {}
     void sendMessageNow (const juce::MidiMessage& m) override
         { link.queue (m.getRawData(), m.getRawDataSize(), 0.0); }
-    void sendBlockOfMessages (const juce::MidiBuffer& b, double startMs, double rate) override
-    {
-        for (const auto m : b)
-            link.queue (m.data, m.numBytes, startMs + 1000.0 * m.samplePosition / rate);
-    }
+    /** Only the sequencer uses this, on the audio thread and right before
+        addTo is called for the same block. */
+    void sendBlockOfMessages (const juce::MidiBuffer& b, double, double) override
+        { if (link.state() == State::running) link.fromSequencer.addEvents (b, 0, -1, 0); }
     int patience() const override { return 4; }     // a MIDI cable's speed
     EmulatorLink& link;
 };
@@ -67,31 +29,7 @@ void EmulatorLink::queue (const juce::uint8* data, int size, double dueMs)
     outgoing.push_back ({ dueMs, { data, data + size } });
 }
 
-bool EmulatorLink::flush (juce::StreamingSocket& s)
-{
-    std::vector<Pending> now;
-    {
-        const juce::ScopedLock sl (sendLock);
-        now.swap (outgoing);
-    }
-    juce::MemoryOutputStream out;
-    const double t = juce::Time::getMillisecondCounterHiRes();
-    for (const auto& p : now)
-    {
-        const bool quit = p.bytes.empty();
-        out.writeByte (quit ? 'Q' : 'M');
-        out.writeInt (quit ? 0 : 4 + (int) p.bytes.size());
-        if (quit) continue;
-        out.writeInt ((int) (1000.0 * juce::jlimit (0.0, 2000.0, p.dueMs - t)));
-        out.write (p.bytes.data(), p.bytes.size());
-    }
-    const int size = (int) out.getDataSize();
-    const bool ok = size == 0 || s.write (out.getData(), size) == size;
-    if (quitting.load() && ! now.empty()) sentQuit.store (true);
-    return ok;
-}
-
-//== receiving =================================================================
+//== bytes to messages =========================================================
 void EmulatorLink::Parser::add (const juce::uint8* data, int size,
                                 const std::function<void (const juce::MidiMessage&)>& deliver)
 {
@@ -137,255 +75,180 @@ void EmulatorLink::Parser::add (const juce::uint8* data, int size,
     }
 }
 
-void EmulatorLink::frame (char kind, const juce::uint8* data, int size)
-{
-    if (kind == 'M')
-        parser.add (data, size, [this] (const juce::MidiMessage& m) { if (onMidi) onMidi (m); });
-    else if (kind == 'S')
-    {
-        const auto s = juce::JSON::parse (juce::String::fromUTF8 ((const char*) data, size));
-        const auto name = s["state"].toString(), more = s["text"].toString();
-        if (name == "failed")        set (State::failed, more);
-        else if (name == "running")  set (State::running, more);
-        else if (name == "stopped")  set (State::off, {});
-        else                         set (State::starting, more);
-    }
-    else if (kind == 'A')
-    {
-        const int frames = size / 4;
-        const auto* pcm = data;
-        fifo.write (juce::jmin (frames, fifo.getFreeSpace())).forEach ([&] (int i)
-        {
-            left[(size_t) i]  = (float) (juce::int16) juce::ByteOrder::littleEndianShort (pcm) / 32768.0f;
-            right[(size_t) i] = (float) (juce::int16) juce::ByteOrder::littleEndianShort (pcm + 2) / 32768.0f;
-            pcm += 4;
-        });
-    }
-}
-
 //== running ===================================================================
-EmulatorLink::EmulatorLink() : juce::Thread ("emulated Digitakt"),
-                               left ((size_t) fifoSize), right ((size_t) fifoSize) {}
-
-EmulatorLink::~EmulatorLink()
+EmulatorLink::EmulatorLink() : juce::Thread ("emulated Digitakt"), left (8192), right (8192)
 {
-    shutdown();
+    fromSequencer.ensureSize (8192);
+    input.ensureSize (8192);
+    output.ensureSize (8192);
+    instrument.addChangeListener (this);
 }
+
+EmulatorLink::~EmulatorLink() { shutdown(); }
 
 void EmulatorLink::shutdown()
 {
     onState = nullptr;
-    stop();
-    // Give the request to quit a moment to go out. The other side then saves
-    // on its own time; closing the connection asks for the same.
-    for (int i = 0; i < 50 && isThreadRunning() && ! sentQuit.load(); ++i) juce::Thread::sleep (2);
+    instrument.removeChangeListener (this);
     stopThread (3000);
-    cancelPendingUpdate();
+    instrument.switchOffAndWait();
 }
 
-void EmulatorLink::set (State s, const juce::String& t)
+EmulatorLink::State EmulatorLink::state() const noexcept
 {
+    switch (instrument.state())
     {
-        const juce::ScopedLock sl (textLock);
-        said = t;
+        case EmulatedDigitakt::State::running:  return State::running;
+        case EmulatedDigitakt::State::starting: return State::starting;
+        case EmulatedDigitakt::State::failed:   return State::failed;
+        case EmulatedDigitakt::State::off:      break;
     }
-    current.store (s);
+    return State::off;
+}
+
+void EmulatorLink::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    const auto s = state();
     DTK_LOG ("emulator", juce::String (s == State::off ? "off" : s == State::running ? "running"
-                                       : s == State::failed ? "failed" : "starting") + " " + t);
-    triggerAsyncUpdate();
-}
-
-int EmulatorLink::listen (const juce::String& expected)
-{
-    stopThread (3000);
-    token = expected;
-    quitting.store (false);
-    sentQuit.store (false);
-    {
-        const juce::ScopedLock sl (sendLock);
-        outgoing.clear();
-    }
-    server = std::make_unique<juce::StreamingSocket>();
-    if (! server->createListener (0, "127.0.0.1")) return 0;
-    const int port = server->getBoundPort();
-    set (State::starting, {});
-    startThread (juce::Thread::Priority::high);
-    return port;
+                                       : s == State::failed ? "failed" : "starting") + " " + text());
+    if (s == State::running && ! isThreadRunning()) startThread (juce::Thread::Priority::high);
+    if (s == State::off || s == State::failed) signalThreadShouldExit();
+    if (onState) onState();
 }
 
 bool EmulatorLink::start (juce::String& error)
 {
-    if (active() && ! quitting.load()) return true;
-    if (! installed()) { error = "The emulator is not installed. Run ./build.sh emulator"; return false; }
-    if (! ready())     { error = "The emulator has no operating system yet: Tools > Set Up Emulated Digitakt"; return false; }
-
-    const auto secret = juce::String::toHexString (juce::Random::getSystemRandom().nextInt64());
-    const int port = listen (secret);
-    if (port == 0) { error = "No connection could be opened for the emulator"; set (State::off, {}); return false; }
-
-    juce::StringArray arguments { "--connect", juce::String (port), "--token", secret };
-   #if JUCE_LINUX || JUCE_BSD
-    if (juce::SystemStats::getEnvironmentVariable ("DISPLAY", {}).isEmpty()) arguments.add ("--headless");
-   #endif
-    // No streams: a pipe nobody reads would stop it. It ends by itself.
-    program = std::make_unique<juce::ChildProcess>();
-    if (! program->start (command (arguments), 0))
+    if (! ready()) { error = "The emulated Digitakt has no operating system yet: Tools > Set Up Emulated Digitakt"; return false; }
     {
-        error = "The emulator could not be started";
-        signalThreadShouldExit();
-        set (State::failed, error);
-        return false;
+        const juce::ScopedLock sl (sendLock);
+        outgoing.clear();
     }
+    stopThread (3000);
+    instrument.switchOn();
     return true;
+}
+
+bool EmulatorLink::playing()
+{
+    EmulatedDigitakt::Picture p;
+    instrument.picture (p);
+    return state() == State::running && (p.leds[(size_t) digiemu::Digitakt::ledOf (digiemu::keyStop)] & 0xffu) < 60u;
 }
 
 void EmulatorLink::stop()
 {
-    if (! active()) return;
-    quitting.store (true);
-    const juce::ScopedLock sl (sendLock);
-    outgoing.push_back ({});
+    signalThreadShouldExit();
+    instrument.switchOff();
 }
 
+void EmulatorLink::takeQueued (juce::MidiBuffer& to, double now, int samples, double rate)
+{
+    size_t kept = 0;
+    for (auto& p : outgoing)
+    {
+        const double at = (p.dueMs - now) * 0.001 * rate;
+        if (at < samples) to.addEvent (p.bytes.data(), (int) p.bytes.size(), juce::jlimit (0, samples - 1, (int) at));
+        else { if (&outgoing[kept] != &p) outgoing[kept] = std::move (p); ++kept; }
+    }
+    outgoing.resize (kept);
+}
+
+void EmulatorLink::deliver()
+{
+    std::vector<juce::MidiMessage> now;
+    { const juce::ScopedLock sl (saidLock); now.swap (saidQueue); }
+    for (const auto& m : now) if (onMidi) onMidi (m);
+}
+
+/** Hands on what the instrument says. Without a sound card it also plays it, by
+    the time and with nobody listening. */
 void EmulatorLink::run()
 {
-    std::unique_ptr<juce::StreamingSocket> s;
-    const auto started = juce::Time::getMillisecondCounter();
-    while (s == nullptr)
-    {
-        if (threadShouldExit()) return;
-        if (quitting.load()) { set (State::off, {}); return; }
-        if (juce::Time::getMillisecondCounter() - started > 30000
-            || (program != nullptr && ! program->isRunning()))
-        {
-            set (State::failed, "The emulator did not start. Its log is " 
-                                + folder().getChildFile ("data/bridge.log").getFullPathName());
-            return;
-        }
-        if (server->waitUntilReady (true, 100) == 1) s.reset (server->waitForNextConnection());
-    }
-    server->close();
+    constexpr int block = 480;
+    std::vector<float> l ((size_t) block), r ((size_t) block);
+    float* const out[] = { l.data(), r.data() };
+    juce::MidiBuffer in, back;
+    double clock = juce::Time::getMillisecondCounterHiRes();
 
-    std::vector<juce::uint8> in, part (65536);
-    bool known = false, open = true;
-    while (open && ! threadShouldExit())
+    while (! threadShouldExit())
     {
-        const int r = s->waitUntilReady (true, 2);
-        if (r < 0) break;
-        if (r > 0)
+        deliver();
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        const bool heard = juce::Time::getMillisecondCounter() - lastAsked.load() < 300;
+        if (heard || clock > now) { wait (1); continue; }
+        clock = juce::jmax (clock, now - 200.0) + 10.0;
+
+        in.clear();
         {
-            const int n = s->read (part.data(), (int) part.size(), false);
-            if (n <= 0) break;
-            in.insert (in.end(), part.begin(), part.begin() + n);
+            const juce::ScopedLock sl (sendLock);
+            takeQueued (in, now, block, 48000.0);
         }
-        size_t at = 0;
-        while (in.size() - at >= 5)
-        {
-            const auto size = juce::ByteOrder::littleEndianInt (in.data() + at + 1);
-            if (size > (1u << 20)) { open = false; break; }
-            if (in.size() - at < 5 + size) break;
-            const char kind = (char) in[at];
-            const auto* data = in.data() + at + 5;
-            if (known) frame (kind, data, (int) size);
-            // Any program of this computer could have connected.
-            else if (kind == 'H' && juce::String::fromUTF8 ((const char*) data, (int) size) == token) known = true;
-            else { open = false; break; }
-            at += 5 + size;
-        }
-        in.erase (in.begin(), in.begin() + (std::ptrdiff_t) at);
-        if (open && ! flush (*s)) break;
+        instrument.process (out, 2, nullptr, 0, block, 48000.0, in, back);
+        for (const auto m : back)
+            if (onMidi) onMidi (juce::MidiMessage (m.data, m.numBytes, 0.001 * (now + m.samplePosition / 48.0)));
     }
-    flush (*s);
-    s->close();
-    if (active()) set (quitting.load() ? State::off : State::failed,
-                       quitting.load() ? juce::String() : juce::String ("The emulator ended unexpectedly."));
 }
 
 //== audio thread ==============================================================
 void EmulatorLink::addTo (float* const* out, int channels, int samples, double rate, float gain)
 {
-    // It is rendered in lumps and by another clock than the sound card's. A
-    // little is kept in stock, and played a trace faster or slower so that the
-    // stock stays the same.
-    constexpr double stock = 0.06 * 48000.0;
-    const int have = fifo.getNumReady();
-    if (! flowing)
+    lastAsked.store (juce::Time::getMillisecondCounter());
+    if (state() != State::running || samples <= 0) { fromSequencer.clear(); return; }
+
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    input.clear();
+    if (sendLock.tryEnter())
     {
-        if (state() != State::running || have < (int) stock + samples * 2) return;
-        flowing = true;
-        fill = have;
-        fraction = 0.0;
+        takeQueued (input, now, samples, rate);
+        sendLock.exit();
     }
-    if (have > 5 * (int) stock + samples * 2)       // far behind: catch up
+    input.addEvents (fromSequencer, 0, samples, 0);
+    fromSequencer.clear();
+
+    if (left.size() < (size_t) samples) { left.resize ((size_t) samples); right.resize ((size_t) samples); }
+    float* const to[] = { left.data(), right.data() };
+    instrument.process (to, 2, nullptr, 0, samples, rate, input, output);
+
+    if (channels == 1)
     {
-        fifo.finishedRead (have - (int) stock - samples * 2);
-        fill = fifo.getNumReady();
+        if (out[0] != nullptr)
+            for (const auto* from : to) juce::FloatVectorOperations::addWithMultiply (out[0], from, 0.5f * gain, samples);
     }
-    fill += 0.02 * (have - fill);
-    const double step = 48000.0 / rate
-        * (1.0 + juce::jlimit (-0.004, 0.004, 0.004 * (fill - stock - samples) / stock));
-    const int needed = (int) (fraction + step * samples) + 2;
-    if (fifo.getNumReady() < needed)
+    else
+        for (int c = 0; c < juce::jmin (2, channels); ++c)
+            if (out[c] != nullptr) juce::FloatVectorOperations::addWithMultiply (out[c], to[c], gain, samples);
+
+    for (const auto m : output) said.emplace_back (m.data, m.numBytes, 0.001 * now + m.samplePosition / rate);
+    if (! said.empty() && saidLock.tryEnter())
     {
-        flowing = false;
-        ++dry;
-        return;
+        saidQueue.insert (saidQueue.end(), said.begin(), said.end());
+        saidLock.exit();
+        said.clear();
     }
-    int a, an, b, bn;
-    fifo.prepareToRead (needed, a, an, b, bn);
-    auto place = [&] (int i) { return (size_t) (i < an ? a + i : b + i - an); };
-    double p = fraction;
-    for (int n = 0; n < samples; ++n, p += step)
-    {
-        const int i = (int) p;
-        const float f = (float) (p - i);
-        const auto x = place (i), y = place (i + 1);
-        const float l = gain * (left[x] + f * (left[y] - left[x]));
-        const float r = gain * (right[x] + f * (right[y] - right[x]));
-        if (channels == 1) { if (out[0] != nullptr) out[0][n] += 0.5f * (l + r); continue; }
-        if (channels > 0 && out[0] != nullptr) out[0][n] += l;
-        if (channels > 1 && out[1] != nullptr) out[1][n] += r;
-    }
-    fraction = p - std::floor (p);
-    fifo.finishedRead ((int) p);
+    if (juce::Time::getMillisecondCounterHiRes() - now > 1000.0 * samples / rate) ++late;
 }
 
 //== setting it up =============================================================
-void EmulatorSetup::start (const juce::File& syx, bool yes,
-                           std::function<void (const juce::String&)> progress,
-                           std::function<void (int, const juce::String&)> finished)
+void EmulatorSetup::start (const juce::File& syx, std::function<void (const juce::String&)> progress,
+                           std::function<void (const juce::String&)> finished)
 {
-    if (busy()) return;
-    arguments = { "--setup", syx.getFullPathName() };
-    if (yes) arguments.add ("--yes");
+    if (const auto r = EmulatedDigitakt::addOs (syx); r.failed()) { finished (r.getErrorMessage()); return; }
     onProgress = std::move (progress);
     onFinished = std::move (finished);
-    startThread();
+    // It is tried once with nothing kept, which also prepares later starts.
+    trial = std::make_unique<EmulatedDigitakt> (EmulatedDigitakt::Keeping::hostState);
+    trial->addChangeListener (this);
+    trial->switchOn();
 }
 
-void EmulatorSetup::run()
+void EmulatorSetup::changeListenerCallback (juce::ChangeBroadcaster*)
 {
-    juce::ChildProcess p;
-    juce::String all, line;
-    int code = -1;
-    if (p.start (EmulatorLink::command (arguments)))
-    {
-        char buffer[512];
-        // Reading waits for output, of which there is some every few seconds.
-        for (int n; (n = p.readProcessOutput (buffer, sizeof (buffer))) > 0;)
-        {
-            if (threadShouldExit()) { p.kill(); return; }
-            line += juce::String::fromUTF8 (buffer, n).replaceCharacter ('\r', '\n');
-            for (int e; (e = line.indexOfChar ('\n')) >= 0; line = line.substring (e + 1))
-                if (const auto l = line.substring (0, e).trim(); l.isNotEmpty())
-                {
-                    all << l << "\n";
-                    DTK_LOG ("emulator", l);
-                    juce::MessageManager::callAsync ([f = onProgress, l] { if (f) f (l); });
-                }
-        }
-        p.waitForProcessToFinish (5000);
-        code = (int) p.getExitCode();
-    }
-    juce::MessageManager::callAsync ([f = onFinished, code, all] { if (f) f (code, all); });
+    if (trial == nullptr) return;
+    const auto s = trial->state();
+    const auto t = trial->text();
+    if (s == EmulatedDigitakt::State::starting) { if (onProgress && t.isNotEmpty()) onProgress (t); return; }
+    if (s == EmulatedDigitakt::State::off) return;
+    const auto f = std::move (onFinished);
+    juce::MessageManager::callAsync ([old = std::shared_ptr<EmulatedDigitakt> (trial.release())] {});
+    if (f) f (s == EmulatedDigitakt::State::running ? juce::String() : t);
 }

@@ -14,6 +14,10 @@ namespace console
     /** Lets Windows consoles show UTF-8. Nothing to do elsewhere. */
     void useUtf8();
 
+    /** Keeps an OS file for the emulated Digitakt and says how that went.
+        Returns the program's exit code. */
+    int addDigitaktOs (const juce::String& path);
+
     /** True when both input and output are a person's terminal. */
     bool isTerminal();
 

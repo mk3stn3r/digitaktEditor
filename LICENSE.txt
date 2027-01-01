@@ -32,3 +32,19 @@ and the blank pattern data all originate there.
 
 New in this port: the per-step lock array mapping, the editing API, the MIDI
 file importer, the curses pattern editor, the differ, and the command line.
+
+---
+
+Source/Digiemu, the emulated Digitakt, is not covered by the above. It is a
+C++ rewrite of digiemu (https://github.com/orwell68/digiemumac, based on
+https://github.com/irpina/digiemu and https://github.com/m-dwyer/digikit),
+which is licensed under the GNU General Public License version 2 or later, and
+is distributed under the GNU General Public License, version 3 or (at your
+option) any later version: https://www.gnu.org/licenses/gpl-3.0.html
+It comes without any warranty. It contains nothing of Elektron's software.
+
+---
+
+The icon in Assets was supplied by the user of this program. It shows
+Elektron's name and logo, which belong to Elektron, and is not covered by the
+licences above. This program is not made or endorsed by Elektron.

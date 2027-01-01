@@ -11,6 +11,8 @@
 #include "../Headless/Session.h"
 #include "Screen.h"
 
+#include <map>
+
 class Tui
 {
 public:
@@ -18,7 +20,7 @@ public:
     void run (const std::atomic<bool>& quitRequested);
 
 private:
-    enum class View { grid, samples };
+    enum class View { grid, samples, emulator };
 
     enum Action
     {
@@ -28,7 +30,7 @@ private:
         actSettings, actUndo, actRedo, actLength, actTrackLength, actTempo, actName, actClearStep,
         actPattern, actPage1, actPage2, actPage3, actPage4,
         actLoop, actLink, actLinkTransport, actDownload, actReceive, actSend, actDrive, actMidiOut,
-        actRefresh, actShortcuts, actLog, actAbout
+        actEmulator, actEmulatorOff, actEmulatorSetup, actRefresh, actShortcuts, actLog, actAbout
     };
     struct MenuItem { juce::String name, key; Action action; int tick; bool enabled; };
 
@@ -38,6 +40,19 @@ private:
     void drawPool (int y, int h);
     void drawSamples();
     void drawBottom();
+
+    // the emulated Digitakt's front: TuiEmulator.cpp
+    struct EmulatorLayout { int x = 0, y = 0, w = 0, h = 0, steps = 0, left = 0; };
+    EmulatorLayout emulatorLayout() const;
+    void drawEmulator();
+    bool emulatorKey (int key);
+    void clickEmulator (int x, int y);
+    void press (int key);
+    void releaseKeys();
+    void letGo();
+    void openEmulator();
+    void setUpEmulator();
+    static juce::String emulatorKeyName (int functionKey);
 
     void handle (const term::Event&);
     bool gridKey (int key);
@@ -79,7 +94,6 @@ private:
     View view = View::grid;
     int track = 0, step = 0, page = 0;
     bool quitting = false;
-    int lastPlayStep = -2;
 
     // samples view
     bool poolFocused = false;
@@ -87,4 +101,8 @@ private:
     juce::File directory;
     juce::Array<juce::File> entries;            // folders first
     int numFolders = 0, entry = 0, entryScroll = 0;
+
+    // emulator view
+    EmulatedDigitakt::Picture picture;
+    std::map<int, juce::uint32> held;           // key -> when it goes up; 0: with the next one
 };

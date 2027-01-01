@@ -202,7 +202,7 @@ void RecordPanel::toggleSampling()
                                 juce::Colours::transparentBlack);
 
         juce::String note;
-        note << juce::String (pending.size() / 48000.0, 2) << " s captured, peak "
+        note << juce::String ((double) pending.size() / 48000.0, 2) << " s captured, peak "
              << dbString (controller.capturedPeak());
         if (controller.captureFilledUp())
             note << " - it ran to the end of the buffer";
@@ -287,7 +287,7 @@ void RecordPanel::keepCapture()
         {
             const auto before = samples.size();
             samples = dtk::rec::applyTrim (samples, t);
-            note << "trimmed " << juce::String ((before - samples.size()) / 48000.0, 2)
+            note << "trimmed " << juce::String ((double) (before - samples.size()) / 48000.0, 2)
                  << " s, ";
         }
     }
@@ -302,7 +302,7 @@ void RecordPanel::keepCapture()
     if (normaliseToggle.getToggleState())
     {
         const float g = dtk::rec::normaliseGain (samples);
-        if (g != 1.0f)
+        if (! juce::exactlyEqual (g, 1.0f))
         {
             for (auto& v : samples) v *= g;
             note << "normalised " << juce::String (20.0f * std::log10 (g), 1)
@@ -338,7 +338,7 @@ void RecordPanel::keepCapture()
     refresh();
     slotBox.setSelectedId (slot + 1, juce::dontSendNotification);
 
-    note << "kept " << juce::String (samples.size() / 48000.0, 2)
+    note << "kept " << juce::String ((double) samples.size() / 48000.0, 2)
          << " s in slot " << slot;
     captureInfo.setText (note, juce::dontSendNotification);
 

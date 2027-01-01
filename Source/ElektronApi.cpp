@@ -517,10 +517,13 @@ bool Transfer::handleResponse (const Message& m)
             pending.clear();
             return true;
 
-        default:
-            fail ("response arrived while the transfer was idle");
-            return false;
+        case State::idle:
+        case State::done:
+        case State::failed:
+            break;
     }
+    fail ("response arrived while the transfer was idle");
+    return false;
 }
 
 double Transfer::progress() const

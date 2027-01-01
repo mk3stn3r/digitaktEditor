@@ -194,7 +194,7 @@ std::optional<size_t> patternStorage_pLocksIndex (Version v)
 {
     static const std::map<Key, size_t> t {
         {{D1,0},12468},{{D1,1},14516},{{D1,2},14516},{{D1,3},14548},{{D1,4},14548},
-        {{D1,5},14548},{{D1,6},14548},{{D1,7},14564},{{D1,8},14564},{{D1,9},14580},
+        {{D1,5},14548},{{D1,6},14548},{{D1,7},14564},{{D1,8},14564},{{D1,9},14580},{{D1,10},14580},
         {{D2,0},35316},{{D2,3},68100},{{D2,4},68100} };
     return look (t, v);
 }
@@ -203,7 +203,7 @@ std::optional<size_t> patternStorage_kitIndex (Version v)
 {
     static const std::map<Key, size_t> t {
         {{D1,0},22896},{{D1,1},24944},{{D1,2},24944},{{D1,3},24976},{{D1,4},24976},
-        {{D1,5},24976},{{D1,6},24976},{{D1,7},24992},{{D1,8},24992},{{D1,9},25008},
+        {{D1,5},24976},{{D1,6},24976},{{D1,7},24992},{{D1,8},24992},{{D1,9},25008},{{D1,10},25008},
         {{D2,0},55984},{{D2,3},88768},{{D2,4},88768} };
     return look (t, v);
 }
@@ -212,7 +212,7 @@ std::optional<size_t> patternStorage_sizeof (Version v)
 {
     static const std::map<Key, size_t> t {
         {{D1,0},23040},{{D1,1},25088},{{D1,2},25088},{{D1,3},25088},{{D1,4},25088},
-        {{D1,5},25088},{{D1,6},25088},{{D1,7},25088},{{D1,8},25088},{{D1,9},25088},
+        {{D1,5},25088},{{D1,6},25088},{{D1,7},25088},{{D1,8},25088},{{D1,9},25088},{{D1,10},25088},
         {{D2,0},56320},{{D2,3},89088},{{D2,4},89088} };
     return look (t, v);
 }
@@ -237,7 +237,7 @@ std::optional<size_t> kitStorage_trackSounds (Version v)
 {
     static const std::map<Key, size_t> t {
         {{D1,0},36},{{D1,1},36},{{D1,2},36},{{D1,3},36},{{D1,4},36},
-        {{D1,5},36},{{D1,6},36},{{D1,7},36},{{D1,8},36},{{D1,9},36},
+        {{D1,5},36},{{D1,6},36},{{D1,7},36},{{D1,8},36},{{D1,9},36},{{D1,10},36},
         {{D2,0},60},{{D2,3},60},{{D2,4},60} };
     return look (t, v);
 }
@@ -246,7 +246,7 @@ std::optional<size_t> kitStorage_midiParams (Version v)
 {
     static const std::map<Key, size_t> t {
         {{D1,0},1424},{{D1,1},1424},{{D1,2},1424},{{D1,3},1424},{{D1,4},1424},
-        {{D1,5},1424},{{D1,6},1424},{{D1,7},1424},{{D1,8},1424},{{D1,9},1424},
+        {{D1,5},1424},{{D1,6},1424},{{D1,7},1424},{{D1,8},1424},{{D1,9},1424},{{D1,10},1424},
         {{D2,0},5004},{{D2,3},5676},{{D2,4},17964} };
     return look (t, v);
 }
@@ -262,7 +262,7 @@ std::optional<size_t> kitStorage_sizeof (Version v)
 {
     static const std::map<Key, size_t> t {
         {{D1,0},2560},{{D1,1},2560},{{D1,2},2560},{{D1,3},2560},{{D1,4},2560},
-        {{D1,5},2560},{{D1,6},2560},{{D1,7},2560},{{D1,8},2560},{{D1,9},2560},
+        {{D1,5},2560},{{D1,6},2560},{{D1,7},2560},{{D1,8},2560},{{D1,9},2560},{{D1,10},2560},
         {{D2,0},9728},{{D2,3},10240},{{D2,4},22528} };
     return look (t, v);
 }
@@ -284,7 +284,7 @@ std::optional<size_t> midiSetupStorage_sizeof (Version v)
 std::optional<size_t> soundStorage_sampleSlot (Version v)
 {
     static const std::map<Key, size_t> t {
-        {{D1,0},52},{{D1,1},68},{{D1,2},68},
+        {{D1,0},52},{{D1,1},68},{{D1,2},68},{{D1,3},68},
         {{D2,0},100},{{D2,2},100},{{D2,3},100} };
     return look (t, v);
 }
@@ -292,7 +292,7 @@ std::optional<size_t> soundStorage_sampleSlot (Version v)
 std::optional<size_t> soundStorage_sampleFile (Version v)
 {
     static const std::map<Key, size_t> t {
-        {{D1,0},132},{{D1,1},132},{{D1,2},132},
+        {{D1,0},132},{{D1,1},132},{{D1,2},132},{{D1,3},132},
         {{D2,0},279},{{D2,2},297},{{D2,3},297} };
     return look (t, v);
 }
@@ -300,7 +300,7 @@ std::optional<size_t> soundStorage_sampleFile (Version v)
 std::optional<size_t> soundStorage_sizeof (Version v)
 {
     static const std::map<Key, size_t> t {
-        {{D1,0},160},{{D1,1},160},{{D1,2},160},
+        {{D1,0},160},{{D1,1},160},{{D1,2},160},{{D1,3},160},
         {{D2,0},299},{{D2,2},341},{{D2,3},1109} };
     return look (t, v);
 }
@@ -308,7 +308,7 @@ std::optional<size_t> soundStorage_sizeof (Version v)
 std::optional<size_t> soundParameters_sampleParamId (Version v)
 {
     static const std::map<Key, size_t> t {
-        {{D1,0},12},{{D1,1},20},{{D1,2},20},
+        {{D1,0},12},{{D1,1},20},{{D1,2},20},{{D1,3},20},
         {{D2,0},36},{{D2,2},36},{{D2,3},36} };
     return look (t, v);
 }
@@ -317,7 +317,7 @@ std::optional<size_t> projectSettingsStorage_sampleList (Version v)
 {
     static const std::map<Key, size_t> t {
         {{D1,0},69},{{D1,1},70},{{D1,2},70},{{D1,3},70},
-        {{D1,4},70},{{D1,5},70},{{D1,6},70},{{D1,7},70},
+        {{D1,4},70},{{D1,5},70},{{D1,6},70},{{D1,7},70},{{D1,8},70},
         {{D2,0},251},{{D2,1},251} };
     return look (t, v);
 }
@@ -326,7 +326,7 @@ std::optional<size_t> projectSettingsStorage_sizeof (Version v)
 {
     static const std::map<Key, size_t> t {
         {{D1,0},2560},{{D1,1},2560},{{D1,2},2560},{{D1,3},2560},
-        {{D1,4},2560},{{D1,5},2560},{{D1,6},2560},{{D1,7},2560},
+        {{D1,4},2560},{{D1,5},2560},{{D1,6},2560},{{D1,7},2560},{{D1,8},2560},
         {{D2,0},16896},{{D2,1},16896} };
     return look (t, v);
 }
@@ -342,7 +342,7 @@ std::optional<SubStruct> patternToTracks (Version v)
 {
     static const std::map<Key, SubStruct> t {
         {{D1,0},{0,16}},{{D1,1},{1,16}},{{D1,2},{1,16}},{{D1,3},{2,16}},{{D1,4},{2,16}},
-        {{D1,5},{3,16}},{{D1,6},{3,16}},{{D1,7},{4,16}},{{D1,8},{4,16}},{{D1,9},{5,16}},
+        {{D1,5},{3,16}},{{D1,6},{3,16}},{{D1,7},{4,16}},{{D1,8},{4,16}},{{D1,9},{5,16}},{{D1,10},{5,16}},
         {{D2,0},{0,16}},{{D2,3},{2,16}},{{D2,4},{2,16}} };
     return lookSub (t, v);
 }
@@ -351,7 +351,7 @@ std::optional<SubStruct> kitToSounds (Version v)
 {
     static const std::map<Key, SubStruct> t {
         {{D1,0},{0,8}},{{D1,1},{0,8}},{{D1,2},{0,8}},{{D1,3},{0,8}},{{D1,4},{0,8}},
-        {{D1,5},{0,8}},{{D1,6},{1,8}},{{D1,7},{1,8}},{{D1,8},{2,8}},{{D1,9},{2,8}},
+        {{D1,5},{0,8}},{{D1,6},{1,8}},{{D1,7},{1,8}},{{D1,8},{2,8}},{{D1,9},{2,8}},{{D1,10},{3,8}},
         {{D2,0},{0,16}},{{D2,3},{2,16}},{{D2,4},{3,16}} };
     return lookSub (t, v);
 }
@@ -360,7 +360,7 @@ std::optional<SubStruct> kitToMidiSetups (Version v)
 {
     static const std::map<Key, SubStruct> t {
         {{D1,0},{0,8}},{{D1,1},{0,8}},{{D1,2},{0,8}},{{D1,3},{0,8}},{{D1,4},{0,8}},
-        {{D1,5},{0,8}},{{D1,6},{1,8}},{{D1,7},{1,8}},{{D1,8},{1,8}},{{D1,9},{1,8}},
+        {{D1,5},{0,8}},{{D1,6},{1,8}},{{D1,7},{1,8}},{{D1,8},{1,8}},{{D1,9},{1,8}},{{D1,10},{1,8}},
         {{D2,0},{0,16}},{{D2,3},{2,16}},{{D2,4},{3,16}} };
     return lookSub (t, v);
 }
@@ -521,15 +521,76 @@ void Pattern::setTempo (double bpm)
     skip2[3] = (uint8_t) (v & 0xFF);
 }
 
+bool Pattern::hasTrackLengths() const
+{
+    return canHaveTrackLengths() && skip2[9] == 1;
+}
+
+/*  Compared with the SCALE page of OS 1.53. In skip2: 4-5 the length, or M.LEN
+    with 1 for INF when PER TRACK is on; 6-7 CH.LEN, 1 for OFF; 9 PER TRACK;
+    10 the scale, 2 for 1x. Behind each track's defaults: 8-9 its length, 11 its
+    scale. */
+bool Pattern::canHaveTrackLengths() const
+{
+    if (version.device != Device::digitakt || version.value < 9 || skip2.size() < 11) return false;
+    for (const auto& t : tracks) if (t.skip2.size() < 12) return false;
+    return true;
+}
+
+int Pattern::trackLength (int track) const
+{
+    if (! canHaveTrackLengths() || track < 0 || track >= (int) tracks.size()) return length();
+    const auto& b = tracks[(size_t) track].skip2;
+    return std::clamp ((b[8] << 8) | b[9], 1, 64);
+}
+
+int Pattern::masterLength() const
+{
+    if (! hasTrackLengths()) return 0;
+    const int steps = (skip2[4] << 8) | skip2[5];
+    return steps <= 1 ? 0 : steps;
+}
+
+void Pattern::setTrackLengths (const std::vector<int>& lengths, int master)
+{
+    if (! canHaveTrackLengths()) return;
+    for (size_t t = 0; t < tracks.size() && t < lengths.size(); ++t)
+    {
+        const int n = std::clamp (lengths[t], 1, 64);
+        tracks[t].skip2[8] = 0;
+        tracks[t].skip2[9] = (uint8_t) n;
+    }
+    const int m = master <= 1 ? 1 : std::min (master, 1024);
+    skip2[4] = (uint8_t) (m >> 8);
+    skip2[5] = (uint8_t) (m & 0xFF);
+    skip2[9] = 1;
+}
+
+bool Pattern::hasOtherSpeeds() const
+{
+    if (! canHaveTrackLengths()) return false;
+    if (! hasTrackLengths()) return skip2[10] != 2;
+    for (const auto& t : tracks) if (t.skip2[11] != 2) return true;
+    return false;
+}
+
 int Pattern::length() const
 {
     if (skip2.size() < 6) return 16;
+    if (hasTrackLengths())
+    {
+        // The field below is the master length there, often 1 or "infinite".
+        int longest = 1;
+        for (int t = 0; t < (int) tracks.size(); ++t) longest = std::max (longest, trackLength (t));
+        return longest;
+    }
     return (skip2[4] << 8) | skip2[5];
 }
 
 void Pattern::setLength (int steps_)
 {
     if (skip2.size() < 6) return;
+    if (hasTrackLengths()) skip2[9] = 0;        // one length for all of them again
     skip2[4] = (uint8_t) ((steps_ >> 8) & 0xFF);
     skip2[5] = (uint8_t) (steps_ & 0xFF);
 }
@@ -1285,7 +1346,8 @@ namespace
         { "0073", "1.40A",  6, 7 }, { "0077", "1.40B",  6, 7 },
         { "0084", "1.50",   7, 9 }, { "0088", "1.51",   7, 9 },
         { "0089", "1.51A",  7, 9 }, { "0095", "1.52",   7, 9 },
-        { "0097", "1.52A",  7, 9 },
+        { "0097", "1.52A",  7, 9 }, { "0104", "1.53",   8, 10 },
+        { "0107", "1.54",   8, 10 },
     };
 
     const BuildEntry digitakt2Builds[] = {
@@ -1341,8 +1403,26 @@ std::string osVersionForBuild (Device d, const std::string& build)
 }
 
 //==============================================================================
+bool setStorageVersion (PatternKit& pk, int version)
+{
+    const int now = pk.pattern.version.value;
+    if (now == version) return true;
+    if (pk.pattern.version.device != Device::digitakt
+        || std::min (now, version) != 9 || std::max (now, version) != 10) return false;
+
+    pk.pattern.version.value = pk.kit.version.value = version;
+    for (auto& s : pk.kit.sounds) s.version.value = version == 10 ? 3 : 2;
+    return true;
+}
+
 PatternKit blankPatternKit (int storageVersion)
 {
+    if (storageVersion == 10)
+    {
+        auto pk = blankPatternKit (9);
+        setStorageVersion (pk, 10);
+        return pk;
+    }
     return PatternKit::fromBytes (blankData ("blankPatternKit", storageVersion),
                                   Device::digitakt);
 }

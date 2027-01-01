@@ -168,7 +168,7 @@ void SettingsPanel::layout()
     const juce::ScopedValueSetter<bool> guard (layingOut, true);
 
     const int margin = 12, w = getWidth() - 2 * margin;
-    const int labelW = juce::roundToInt (w * 0.35f) - 5, fieldX = margin + labelW + 5;
+    const int labelW = juce::roundToInt ((float) w * 0.35f) - 5, fieldX = margin + labelW + 5;
     const int fieldW = w - labelW - 5;
     int y = 8;
 

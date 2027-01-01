@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Digitakt Pattern Editor</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/png" href="/icon.png">
 <style>
 :root { --bg:#16181c; --panel:#1d2025; --line:#3a4048; --text:#d8dee6; --dim:#8a929c; --field:#263238;
         --blue:#4a90d9; --amber:#e0a03a; --green:#7ec8a0; --orange:#ff7a1a; --led:#d2f03c; --bad:#e07a5f; }
@@ -70,6 +70,11 @@ table { border-collapse:collapse; width:100% } td,th { text-align:left; padding:
 #samples input { width:100%; }
 dialog { background:var(--panel); color:var(--text); border:1px solid #7d8a94; border-radius:7px; padding:14px 18px; max-width:min(680px,96vw); max-height:92vh; overflow:auto }
 dialog::backdrop { background:#000a } dialog h2 { margin:0 0 10px; font-size:16px } dialog p { margin:8px 0; max-width:56ch }
+.emu { display:block; width:min(780px,94vw); max-width:none } .emu .top { display:flex; gap:12px; align-items:center; flex-wrap:wrap; justify-content:center }
+.emu canvas { box-sizing:content-box; width:384px; height:192px; image-rendering:pixelated; background:#050608; border:1px solid var(--line); border-radius:4px; max-width:100% }
+.emu .knobs { display:grid; grid-template-columns:repeat(4,60px); gap:8px } .emu .knob { touch-action:none; cursor:ns-resize; text-align:center; color:var(--dim); font-size:11px; user-select:none }
+.emu .knob i { display:block; width:42px; height:42px; margin:0 auto 2px; border:1px solid #59626c; border-radius:50%; background:#22262e; position:relative } .emu .knob i::after { content:""; position:absolute; left:50%; top:4px; width:2px; height:9px; margin-left:-1px; background:#fff }
+.emu .keys { display:grid; gap:5px; margin-top:9px } .emu .keys button { padding:6px 0; font-size:11px; font-weight:600; background:#22262e; touch-action:none; user-select:none } .emu .keys button.down { outline:2px solid var(--amber) }
 dialog .row { display:flex; gap:10px; align-items:center; margin:7px 0; flex-wrap:wrap } dialog .row > span { min-width:150px; color:var(--dim) }
 dialog .buttons { display:flex; justify-content:flex-end; gap:8px; margin-top:14px }
 dialog kbd { font:12px monospace; background:var(--field); padding:0 5px; border-radius:3px } input[type=range] { padding:0; min-height:0; width:200px }
@@ -356,7 +361,8 @@ function animate() {
   [...$("pages").children].forEach((b, i) => b.classList.toggle("now", now >= 0 && now >> 5 === i));
   if (now < 0) return;
   for (let t = 0; t < 16; t++) {
-    const s = P.tracks[t].length ? since % P.tracks[t].length : now;
+    const own = P.tracks[t].length, at = P.restart ? since % P.restart : since;
+    const s = own ? at % own : P.restart ? at % P.length : now;
     if (s >> 5 === page) cells[t][s % 32].classList.add("head");
   }
 }
@@ -395,7 +401,7 @@ function grooveDialog() {
       el("td", {}, number(T.length || P.length, 1, 128, 1, v => send("trackLength", { track: t, value: v })))));
   });
   dialog("Groove", [row("Pattern swing, %", number(P.swing, 50, 75, 0.5, v => send("swing", { value: v }))),
-    para("50 % is straight. Groove and track lengths are heard here but are not part of what is sent to the Digitakt."), table]);
+    para("50 % is straight. Track lengths go to the Digitakt with a pattern of up to 64 steps. The groove is heard here only."), table]);
 }
 function settingsDialog() {
   const gain = el("input", { type: "range", min: 0, max: 1, step: 0.01, value: S.gain, onchange: e => send("gain", { value: +e.target.value }) });
@@ -415,10 +421,101 @@ function deviceDialog() {
      ["Pattern", () => { const v = clamp(+n.value, 1, 128); unlessUnsaved(() => send("download", { value: v })) }]]);
 }
 function sendDialog() {
+  if (S.emulator) return dialog("Send to the emulated Digitakt", [para("The pattern goes into the project that is open there, with the samples it uses. What is in its slot is overwritten.")],
+    [["Cancel"], ["Send", () => send("send", { value: false })]]);
   dialog(P.isLong ? "Send steps 1-64" : "Send to the Digitakt", [para("On the Digitakt: SETTINGS > SYSEX DUMP > SYSEX RECEIVE > PATTERN, choose the slot, and wait for WAITING DATA."),
     para("The pattern in that slot is overwritten.")], [["Cancel"], ["Send", async () => { await send("send", { value: false });
       if (P.isLong && !S.error) dialog("Now steps 65-128", [para("When the first part has been written: SYSEX RECEIVE > PATTERN again, with the NEXT slot. That one is overwritten too.")],
         [["Skip"], ["Send", () => send("send", { value: true })]]) }]]);
+}
+/** The emulated Digitakt's front. Keys go down and up as the pointer does; with
+    Shift, or the right button, a key stays down until it is clicked again. */
+function emulatorDialog() {
+  const K = { FUNC: 1, TRK: 2, PTN: 3, BANK: 4, SONG: 5, GLOBAL: 6, SAMPLE: 7, TEMPO: 8, REC: 9, PLAY: 10, STOP: 11, YES: 12, NO: 13,
+    "▲": 14, "▼": 15, "◀": 16, "▶": 17, PAGE: 18, TRIG: 19, SRC: 20, FLTR: 21, AMP: 22, LFO: 23 };
+  const canvas = el("canvas", { width: 128, height: 64 }), info = el("p"), ink = canvas.getContext("2d"), buttons = new Map(), down = new Set();
+  let have = 0, busy = Promise.resolve(), queue = [], alive = true;
+  const talk = () => busy = busy.then(async () => {
+    if (!alive) return;
+    const events = queue; queue = [];
+    try {
+      const r = await fetch("/emulator?have=" + have, events.length ? { method: "POST", headers: { "X-Digitakt": "1" }, body: JSON.stringify(events) } : {});
+      show(await r.json());
+    } catch (e) { gone(e) }
+  });
+  const post = (...event) => { queue.push(event); talk() };
+  const key = (k, on) => { if (down.has(k) === on) return; on ? down.add(k) : down.delete(k); buttons.get(k)?.classList.toggle("down", on); post("key", k, on ? 1 : 0) };
+  const letGo = () => [...down].forEach(k => key(k, false));
+  const button = (name, k) => {
+    const b = el("button", { textContent: name, ariaLabel: name }); let latched = false; buttons.set(k, b);
+    b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId);
+      if (latched) { latched = false; key(k, false); return }
+      latched = e.shiftKey || e.button === 2; key(k, true) };
+    b.onpointerup = b.onpointercancel = () => { if (!latched) key(k, false); };
+    b.oncontextmenu = e => e.preventDefault();
+    b.onkeydown = e => { if (e.key === "Enter" && !e.repeat) { e.preventDefault(); key(k, true); setTimeout(() => key(k, false), 90) } };
+    return b;
+  };
+  const knob = (name, n) => {
+    const i = el("i"), d = el("div", { className: "knob", title: "Drag up or down, or scroll; double-click presses it" }, i, name);
+    let angle = 0, y = null, rest = 0;
+    const turn = by => { angle += by * 9; i.style.transform = "rotate(" + angle + "deg)"; post("turn", n, by) };
+    d.onpointerdown = e => { y = e.clientY; rest = 0; d.setPointerCapture(e.pointerId) };
+    d.onpointermove = e => { if (y === null) return; rest += (y - e.clientY) / 4; y = e.clientY; const by = Math.trunc(rest); if (by) { rest -= by; turn(by) } };
+    d.onpointerup = d.onpointercancel = () => y = null;
+    d.addEventListener("wheel", e => { e.preventDefault(); turn(e.deltaY < 0 ? 1 : -1) }, { passive: false });
+    if (n < 8) d.ondblclick = () => { key(40 + n, true); setTimeout(() => key(40 + n, false), 90) };
+    return d;
+  };
+  const line = (columns, ...kids) => { const d = el("div", { className: "keys" }, ...kids); d.style.gridTemplateColumns = "repeat(" + columns + ",1fr)"; return d };
+  const named = (...names) => names.map(n => button(n, K[n]));
+  const setUp = el("button", { textContent: "Choose the OS file...", onclick: () => pick(".syx", false, async ([f]) => {
+    info.textContent = "Setting it up...";
+    try { receive(await ask("/state")); show(await (await fetch("/emulator/os?name=" + encodeURIComponent(f.name), { method: "POST", headers: { "X-Digitakt": "1" }, body: f })).json()) } catch (e) { gone(e) } }) });
+  const samples = el("button", { textContent: "Load samples...",
+    onclick: () => pick("audio/*,.wav,.aif,.aiff,.flac,.ogg,.mp3", true, async files => {
+      for (const [i, f] of files.entries()) try { await fetch("/emulator/sample?name=" + encodeURIComponent(f.name) + "&last=" + (i === files.length - 1 ? 1 : 0),
+        { method: "POST", headers: { "X-Digitakt": "1" }, body: f }) } catch (e) { gone(e); return } }) });
+  const power = el("button", { textContent: "Switch off", onclick: () => { letGo(); post("power", 0, 0); $("dlg").close() } });
+  let latest = {};
+  const show = s => {
+    latest = s;
+    info.textContent = !s.hasOs ? "It needs Elektron's operating system: the OS file (.syx) from the Digitakt's page on elektron.se."
+      : s.running ? s.text + (S && S.error ? " - " + S.status : " - emulated, not by Elektron. The sound comes out of the computer that runs digitakt-web.")
+      : (s.on ? s.text || "Starting..." : S.status);
+    setUp.hidden = s.hasOs; samples.hidden = !s.running; power.hidden = !s.on;
+    if (!s.screen) return;
+    have = s.number;
+    const image = ink.createImageData(128, 64);
+    for (let i = 0; i < 2048; i++) { const n = parseInt(s.screen[i], 16);
+      for (let b = 0; b < 4; b++) image.data.set(n & (8 >> b) ? [232, 236, 240, 255] : [5, 6, 8, 255], (i * 4 + b) * 4) }
+    ink.putImageData(image, 0, 0);
+    for (const [k, b] of buttons) { const c = s.lights[k], on = c > 0 && Math.max(c >> 16, c >> 8 & 255, c & 255) > 40;
+      b.style.background = on ? "#" + c.toString(16).padStart(6, "0") : ""; b.style.color = on && (c >> 8 & 255) > 120 ? "#10141a" : "" }
+  };
+  dialog("Emulated Digitakt", [info, el("div", { className: "row" }, setUp, samples, power),
+    el("div", { className: "top" }, knob("LEVEL", 8), canvas, el("div", { className: "knobs" }, ...[..."ABCDEFGH"].map((n, i) => knob(n, i)))),
+    line(11, ...named("FUNC", "SONG", "GLOBAL", "SAMPLE", "TEMPO", "TRIG", "SRC", "FLTR", "AMP", "LFO", "PAGE")),
+    line(12, ...named("BANK", "PTN", "TRK", "REC", "PLAY", "STOP", "YES", "NO", "◀", "▲", "▼", "▶")),
+    line(8, ...Array.from({ length: 16 }, (_, i) => button(String(i + 1), 24 + i)))]);
+  const d = $("dlg"); d.classList.add("emu");
+  // Keys of the keyboard hold those of the Digitakt: F + click is FUNC + that key.
+  const typing = { f: K.FUNC, p: K.PTN, b: K.BANK, t: K.TRK, m: K.TEMPO, r: K.REC, s: K.STOP, " ": K.PLAY, backspace: K.NO,
+    arrowup: 14, arrowdown: 15, arrowleft: 16, arrowright: 17 }, typed = new Map();
+  const press = e => {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.target.matches("input,select")) return;
+    const digit = /^Digit([1-8])$/.exec(e.code), k = digit ? 23 + +digit[1] + (e.shiftKey ? 8 : 0) : typing[e.key.toLowerCase()];
+    if (!k) return;
+    e.preventDefault(); e.stopPropagation();
+    if (!typed.has(e.code)) { typed.set(e.code, k); key(k, true) }
+  };
+  const lift = e => { if (typed.has(e.code)) { key(typed.get(e.code), false); typed.delete(e.code) } };
+  const away = () => { typed.forEach(k => key(k, false)); typed.clear() };
+  addEventListener("keydown", press, true); addEventListener("keyup", lift, true); addEventListener("blur", away);
+  d.addEventListener("close", () => { letGo(); busy.then(() => alive = false); clearInterval(timer); d.classList.remove("emu"); removeEventListener("keydown", press, true); removeEventListener("keyup", lift, true); removeEventListener("blur", away) }, { once: true });
+  const timer = setInterval(() => queue.length || talk(), 60);
+  // Opening it switches it on, if it can.
+  fetch("/emulator").then(r => r.json()).then(s => { show(s); if (s.hasOs && !s.on) post("power", 1, 0) }).catch(gone);
 }
 function wavDialog() {
   const loop = el("input", { type: "checkbox" }), n = el("input", { type: "number", min: 1, max: 64, value: 1 });
@@ -452,7 +549,8 @@ const menus = {
     ...(S.link.available ? [["Ableton Link", "Ctrl+K", link, true, S.link.on],
       ["Link: Share Play and Stop", "", () => send("linkTransport", { value: !S.link.transport }), true, S.link.transport], 0] : []),
     [S.downloading ? "Stop Download" : "Download from Digitakt...", "", deviceDialog, S.downloading || (S.output >= 0 && S.input >= 0)],
-    ["Send to Digitakt...", "", sendDialog, S.output >= 0]],
+    ["Send to Digitakt...", "", sendDialog, S.output >= 0], 0,
+    ["Emulated Digitakt...", "", emulatorDialog]],
   Window: () => [["Full Screen", "F11", () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()]],
   Help: () => [["Keyboard Shortcuts", "F1", helpDialog], ["About", "", () => dialog("Digitakt Pattern Editor", [para("Version " + S.version + ", web interface."),
     para("A pattern editor and sample sequencer for the Elektron Digitakt, grown out of a port of elk-herd. Not made or endorsed by Elektron.")])]]

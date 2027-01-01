@@ -139,6 +139,8 @@ juce::String write (const dtk::PatternKit& source, const dtk::Groove& groove,
         << "  \"tempo\": " << str (ed.tempo()) << ",\n"
         << "  \"length\": " << ed.length() << ",\n"
         << "  \"swing\": " << str (groove.swing) << ",\n"
+        << "  \"restart\": " << groove.restart << ",\n"
+        << "  \"perTrack\": " << (groove.perTrack ? "true" : "false") << ",\n"
         << "  \"samples\": [" << (samples.isEmpty() ? "" : "\n" + samples + "\n  ") << "],\n"
         << "  \"tracks\": [\n" << tracks.toUTF8() << "\n  ],\n"
         << "  \"device\": {\n"
@@ -202,6 +204,8 @@ Loaded read (const juce::String& text)
 
     if (isNumber (root["swing"]))
         result.groove.swing = dtk::Groove::clampSwing ((double) root["swing"]);
+    result.groove.restart = intIn (root["restart"], 0, dtk::Groove::maxRestart, 0);
+    result.groove.perTrack = (bool) root["perTrack"];
     result.slot = intIn (root["device"]["slot"], 0, 127, 0);
 
     if (const auto* list = root["samples"].getArray())

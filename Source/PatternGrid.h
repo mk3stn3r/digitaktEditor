@@ -120,6 +120,7 @@ private:
     Cell cellAt (juce::Point<int>) const;
     juce::Rectangle<int> cellBounds (int track, int step) const;
     int trackLength (int track) const;
+    int playedStep (int track) const;       // where the track is, playing
     int slotAt (juce::Point<int>) const;
     void hoverSlot (int track);
     void showSampleMenu (int track);

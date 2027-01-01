@@ -2,7 +2,7 @@
 
 #include "Log.h"
 
-RecordController::RecordController (SamplePool& p) : pool (p)
+RecordController::RecordController()
 {
     writerThread.startThread (juce::Thread::Priority::normal);
 }

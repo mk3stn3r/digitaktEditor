@@ -1,6 +1,6 @@
 /*  Tests for the window around an instrument's interface: it always has a
     minimise and a close button within reach, and leaves the plugin's own size
-    alone. Needs a display, but no window manager.
+    alone. Needs a display with a window manager.
 */
 
 #include "PluginWindow.h"

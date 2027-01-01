@@ -67,9 +67,9 @@ has and has not been tried there.
 - Browse the +Drive, upload and download samples, assign them to slots.
 - **Remote control**: the editor as clock, playing the Digitakt's own samples.
 - Play the groove into the Digitakt's live recording, as micro timing.
-- **Emulated Digitakt** for when none is connected: it appears among the MIDI
-  ports, takes patterns and notes like a real one, and plays through the
-  editor. Linux and macOS; you supply Elektron's OS file.
+- **Emulated Digitakt** for when none is connected, built in: it takes patterns
+  and notes like a real one and plays through the editor. Also alone, as a
+  program and a VST3 (**digiemu**). You supply Elektron's OS file.
 - **OS update** tab that checks the file before sending. Not tested with a real
   OS file or instrument.
 
@@ -450,8 +450,10 @@ TRANSPORT RECEIVE, plus PROG CH RECEIVE for pattern changes. In
 one set in the panel. The machine will not run from an external transport
 without clock, so turning clock off makes start and stop do nothing.
 
-Program changes 0-127 select patterns 1-128. The instrument **queues** the
-change until the current pattern ends, so send it a bar early.
+Program changes 0-127 select patterns 1-128. They go out on channel 14, the
+Digitakt's auto channel, which PROGRAM CH IN uses unless you change it. The
+instrument **queues** the change until the current pattern ends, so send it a bar
+early.
 
 **No CC parameter map is shipped.** Published CC tables for the Digitakt II do
 not necessarily hold for the Digitakt I, and a map that looks authoritative but
@@ -497,532 +499,148 @@ while it plays without locks, allocation or dropouts.
 ## The emulated Digitakt
 
 With no Digitakt connected there are two ways to work: standalone, as above, or
-with an emulated one. [digiemu](https://github.com/orwell68/digiemumac) runs the
-Digitakt's own operating system in a program of its own. The editor starts it,
-connects a MIDI cable to it, and plays its sound.
-
-```bash
-./build.sh emulator                        # installs it, once
-./build.sh emulator Digitakt_OS1.53.syx    # the same, and sets up that OS
-```
+with an emulated one. It is built into every version of the editor, and it can
+also be built alone, as a program or as a VST3 instrument called **digiemu**. It
+is written in C++ and runs the Digitakt's own operating system; nothing else has
+to be installed.
 
 **The operating system is Elektron's and is not included.** Download it from the
-Digitakt's support page on elektron.se. In the window, **Tools > Set Up Emulated
-Digitakt...** does the second step as well. digiemu's authors use OS 1.53. Other
-versions, 1.52 among them, are untested there, and the setup asks before trying
-one.
-
-Then **Emulated Digitakt** is in the list of MIDI outputs, in the window, the
-terminal and the browser. Choosing it starts it and connects both directions.
-**Tools > Emulated Digitakt** switches it on and off, and closing its window
-switches it off too. It is only offered while no real Digitakt is connected. If
-you plug one in while the emulated one runs, that one goes on until you choose
-the other.
+Digitakt's support page on elektron.se; it is a `.syx` file. It is asked for
+once, and all versions on one computer share it:
 
 | | |
 |---|---|
-| Works like on the real one | Send, Receive, Download, remote control, notes and clock both ways |
+| Window | **File > Settings... > Emulator**: choose the folder the file is in. With several versions there, pick one from the list. Or **Tools > Emulated Digitakt**, which asks for the file the first time |
+| Terminal | The same entries, or `digitakt-tui --digitakt-os FILE`, which may also be the folder |
+| Browser | **Tools > Emulated Digitakt...**, or `digitakt-web --digitakt-os FILE` |
+| digiemu | It asks when it starts |
+
+The first start takes a few seconds, later ones about one. OS 1.53 and 1.54 have
+been tried. Another version may work or not.
+
+**Changing the OS** (**CHANGE OS** on its front): projects and samples on the
++Drive stay, but the Digitakt starts again from there, so save your project on it
+first. Every OS you have added is kept, and a DAW's project opens with the one it
+was saved with until you change it there.
+
+### In the editor
+
+**Tools > Emulated Digitakt** switches it on and shows its front; so does
+choosing **Emulated Digitakt** as MIDI output. Both directions are then
+connected. Closing its window switches it off (terminal and browser: **Switch
+Off**). It is only offered while no real Digitakt is connected. If you plug one
+in while the emulated one runs, that one goes on until you choose the other.
+
+| | |
+|---|---|
+| In step with the editor | from the moment it opens, see below |
+| Send | takes the pattern's samples along, and needs no menu on the Digitakt, see below |
+| Works like on the real one | Receive, Download, and its notes play your instruments |
 | Sound | joins the editor's master, so it can be recorded to a file and sampled |
-| Speed of the cable | that of a MIDI cable, not USB: a pattern takes about ten seconds |
-| Samples | the factory samples are missing. **LOAD SAMPLES** in its window adds WAV files |
-| +Drive samples tab | made for USB, so it may get no answer here |
-| Sampling into it, Overbridge, OS update | not there |
-| Needs | Python 3.12, a desktop computer's processor (a Raspberry Pi is too slow) and Linux or macOS |
-| In the VSTi | not offered |
+| +Drive samples tab | works over USB only, so it gets no answer here |
+| In the editor's own VSTi | not offered; put digiemu on a track beside it |
 
-Where there is no display, it runs without its window and is played over MIDI
-only. It keeps its projects between sessions. Everything it has is in
-`~/.config/digitakt-editor/emulator` (macOS: `~/Library/Application
-Support/digitakt-editor/emulator`); delete that folder to remove it. Its log is
-`data/bridge.log` in there.
+**Send brings the samples too.** **Tools > Send to Digitakt** writes the samples
+the pattern uses onto the +Drive, puts them into the open project's sample slots
+of the same numbers as in the pool, then sends the pattern. That takes a second or
+two, also while it plays. What is in that pattern and in those slots is replaced;
+a sample that is there already is not written again. SYSEX RECEIVE is not needed.
+Save the project on the Digitakt to keep all this. A real Digitakt gets only the
+pattern this way: its samples go through the **+Drive samples** tab.
 
-**What was tested:** the whole path from the editor to the processor's MIDI port
-and back, with digiemu's own processor, timers and window, but with a small test
-program in place of Elektron's OS, which was not available here. Whether the real
-OS takes a pattern over this port has not been tried.
+**It follows the editor without any setting.** As soon as it is on, it gets:
 
-digiemu has no MIDI. `Tools/emulator/midi_port.py` adds the Digitakt's serial
-MIDI port to it from the outside; `bridge.py` beside it is the connection to the
-editor. digiemu itself is not changed. If notes or dumps get lost, or to try a
-faster cable, set `DIGITAKT_MIDI_SPEED` (1 is a MIDI cable) before starting the
-editor.
+| | |
+|---|---|
+| Clock | always, so it shows the editor's tempo even while nothing plays |
+| Start and stop | with the editor's. If that plays already, it comes in when the pattern begins again |
+| Trigs of T1-T8, notes of M1-M8 | on channels 1-8 and 9-16, as it is set from the factory |
+| Program changes | when the Slot field or the chain moves on. Once it has been stopped it changes with the next start. Turn on PROG CH RECEIVE on it for that (SETTINGS > MIDI CONFIG > SYNC), which is off from the factory |
 
----
+It plays inside the editor's audio block: what the sequencer sends is heard 2 ms
+later, together with the editor's own samples. The **Remote** tab shows all this
+and can switch it off one by one (terminal and browser: **Drive the Digitakt
+Live**). Two things can sound twice: its own pattern runs along with the trigs
+from the editor, so with the same pattern on both sides untick **Send trigs as
+notes**; and the editor's own samples go on unless you untick **Also play the
+local sample pool**.
 
-## The sample sequencer
+It does not work the other way round: PLAY on its front starts only the
+Digitakt, at the editor's tempo.
 
-The Digitakt gives each audio track one sample from its kit, but any step can
-override which sample slot fires. That override is a **parameter lock**, stored
-in one of the pattern's 80 p-lock lanes: claim a lane by setting its parameter
-id to the sound version's sample parameter and its track to the audio track,
-then write a slot number per step.
+In the terminal the display is drawn with characters, in 80 x 24 with Braille
+dots and from 130 x 41 on twice as big. The bare Linux console has no Braille and
+needs the big one. The keys are listed under it: `1`-`8` and `q`-`i` are the
+steps, `x` is FUNC and waits for the key after it, `F1`-`F10` are the pages, and
+`Esc` goes back to the pattern.
 
-That is what "sample sequencer" means on this machine, and it is what the grid
-now edits. Press `s` / `S` on a step to set its sample slot, `d` to clear it.
-Locked steps show the slot number on a green strip:
+### digiemu alone
 
-```
-  T3   3  ▪17 ▪42 ▪ 8 ▪55 ▪21 ▪ 9 ▪64      <- eight hats, eight different samples
-```
-
-Lanes are managed automatically: locking a step claims a lane, and clearing the
-last lock in a lane hands it back, so the 80-lane budget is not eaten by empty
-lanes. elk-herd decodes these lanes but never writes them; this does both.
-
-### Shaping a slot
-
-Select a loaded slot in the **Sample pool** tab and the strip under the list
-shapes it: attack, decay, sustain, release, pitch in semitones (-24 to +24,
-varispeed - so +12 is twice the speed and half the length, as a sampler does),
-and reverse.
-
-The raw buffer is never touched. Every change re-derives the playback buffer
-from the original, so dragging a knob back and forth does not compound, and
-**Reset** costs a pointer swap. Order is fixed at raw -> reverse -> pitch ->
-envelope: reversing a resampled buffer would be the same audio at a different
-length, and the trim would then land somewhere else.
-
-This is a pool slot, not a track, so every track playing that slot hears it -
-which is how the instrument itself behaves.
-
----
-
-## Arrangement
-
-The **Arrange** tab answers one question in two ways: what plays, and when.
-
-### Pattern chain
-
-A list of the patterns in the opened `.syx` or downloaded project, up to 32
-entries. To repeat a pattern, add it more than once: the chain can count repeats
-internally, but there is no control for it yet. Switch it on and the editor hands the engine the next pattern **at
-the loop point**, never mid-bar; if "send a program change when the slot
-changes" is on, the instrument follows.
-
-Changing the Slot field by hand takes the chain off automatic rather than
-fighting it - the chain's position follows what you picked, so switching it
-back on resumes from there.
-
-A whole project download gives the chain something real to step through:
-these are the project's own slots, not invented banks.
-
-### Phrase lanes
-
-Four lanes, each holding one pool slot, a loop length in bars, a volume and
-mute/solo, with a grid of cells at 1/4, 1/8 or 1/16. A click toggles a cell; a
-right-click cycles its ratchet count.
-
-Two details are worth knowing because they are easy to get wrong:
-
-- **Ratchets replay the slice start.** Four ratchets in a cell are four hits of
-  the same opening, a stutter - not the same slice read four times faster.
-- **Truncation.** In `free` mode a hit runs to its natural end and lanes
-  overlap. In `exclusive` mode a hit is cut to the gap before the next one, so
-  a 48000-frame loop at 120 BPM sliced to a quarter-beat plays 3000 frames,
-  because the slice is shorter than the 6000-frame gap. Nothing is
-  time-stretched - and nothing should be.
-
-### Rendering to WAV
-
-**Export WAV** renders the pattern offline through the same maths the live
-engine uses: the same `Groove::delayFor`, the same probability rolls, the same
-sample reader. A swung step lands on sample 9000 in a render and on sample 9000
-live, which is the test that keeps the two honest.
-
-Two modes:
-
-- **Tail** - plays the chosen number of repetitions and lets the last hits ring
-  out, capped so a two-minute pad cannot produce a two-minute tail.
-- **Loop** - the body is exactly the pattern's length and anything hanging past
-  the end is folded back to the start, so the file loops seamlessly. A sample
-  longer than the whole pattern folds round repeatedly and the output still
-  ends where it should.
-
-Probability is rolled once per repetition from a seed, so a given seed renders
-the same take twice and the report tells you how many trigs the dice took.
-
-**Nothing clips silently.** Four tracks landing on the same step can push the
-mix well past full scale, and a WAV writer's response to that is to clamp -
-damage you only hear after the file is on the instrument. The renderer measures
-the finished take and, if it is over, scales the whole thing down by one gain,
-leaving every balance inside it intact. When it does, it says so:
-
-```
-Wrote render2.wav - 5.60 s, 4 trig(s) - mix peaked at 3.03, scaled down 9.7 dB to fit
+```bash
+./build.sh digiemu-standalone     # dist/digiemu
+./build.sh digiemu-vst            # dist/digiemu.vst3; --install puts it into ~/.vst3
 ```
 
-A render that already fits is left at exactly the level it was.
-
----
-
-## Patterns 01-99
-
-The two yellow-green digits above the grid choose a pattern. Click the upper half of a
-digit to count up, the lower half to count down, or use the mouse wheel. The
-left digit moves in tens. Bright digits have a saved file, dim ones do not.
-
-**Save 01** (it always shows the number) writes the pattern to
-`Documents/Digitakt Patterns/pattern-01.json`. A star means unsaved changes.
-
-- Switching numbers never loses work: each pattern is kept in memory, edits and
-  all, until you quit. Quitting lists any that are not saved.
-- While playing, the newly chosen pattern starts when the current one ends.
-- Open, Receive and Download load into the number that is showing.
-- **File > Save** is still the `.syx` for the instrument.
-
-### The file
-
-One line per step, holding the values that sound:
-
-```
-{ "step": 5, "trig": true, "note": 67, "velocity": 90, "length": 14,
-  "probability": 75.0, "sample": 17, "sampleName": "snare",
-  "soundPool": null, "locks": ["note", "velocity", "sample"] }
-```
-
-MIDI tracks have `instrument` instead of the sample. `locks` lists values set
-on the step rather than taken from the track. To edit by hand just change the
-value; it becomes a lock because it differs from the track's.
-
-Around the steps are name, tempo, length and swing, and per track the sample or
-instrument, defaults, swing, shift and cut group. `device` holds the raw
-pattern data, so filters, envelopes and everything else nobody has decoded
-come back as well.
-
-Samples are stored by name and file path. Loading a pattern brings them back
-into empty pool slots and never replaces a loaded one. Instruments are stored
-by name only: if one is missing, the status line says so. The pattern chain and
-phrase lanes are not part of the file.
-
----
-
-## Multirhythms: a length per track
-
-Click a track's name (T1-T8, M1-M8) to select it, then hold **Shift** and
-change **Length**. While Shift is down the field turns orange, reads "T3 len"
-and edits only that track. To type a number, Shift-click into the field; Shift
-can be released while typing.
-
-- The track's length appears in orange beside its name, and an orange line
-  marks where it starts over.
-- Tracks with their own length are not cut back at the end of the pattern. A
-  12-step track against a 16-step pattern drifts and meets it again after three
-  passes. The status line says how many passes it takes.
-- The pattern's length still decides when a newly chosen pattern comes in, and
-  every track then starts from step 1.
-- Give a track the pattern's length to make it follow the pattern again.
-- WAV and MIDI export play it the same way. Their repetitions start at the
-  number that brings all tracks round, up to 16.
-
-Track lengths are saved in the pattern's JSON and in the `.groove` file. They
-are **not** in the `.syx`: where the Digitakt keeps them in a dump is not
-known. Set them on the instrument with [FUNC] + [PAGE], then [FUNC] + [YES] for
-PER TRACK mode, with M.LEN at INF.
-
----
-
-## Patterns of up to 128 steps
-
-The grid shows two bars at a time. The four orange buttons at the right,
-under M8, choose which two, like the PAGE key on the instrument: steps 1-32, 33-64, 65-96 and 97-128.
-
-- Bright orange is the page on screen, dim orange is part of the pattern, and
-  an outline means the pattern ends before it. A line marks the page playing.
-- The button with an arrow against a bar extends the pattern to the end of
-  the page on screen. It only appears when the pattern ends before that. The Length field does the same job.
-- The arrow keys turn the page when the selection walks off its edge.
-
-### What this means on a Digitakt I
-
-A Digitakt I pattern holds 64 steps, and its dump has no room for more. So:
-
-- **Playing, WAV and MIDI export, MIDI import and undo** treat the pattern as
-  one piece of up to 128 steps.
-- **Saving** writes steps 1-64 to the `.syx` as before, and steps 65-128 to
-  `<name>.syx.steps` beside it. Keep the two together.
-- **Send** takes two goes: steps 1-64 to the slot you choose, then steps
-  65-128 to the next slot. Each one overwrites the slot it lands in. Chain the
-  two on the instrument to hear the whole pattern: hold [PTN], press and keep
-  holding the first pattern's [TRIG] key, then press the second's. If the
-  first one switches early, set its change length (CHG) to 64.
-- **Auto-send** only uploads steps 1-64.
-
----
-
-## Updating the instrument's OS
-
-Elektron's own updater does not run on Linux, but the update itself is just a
-bulk SysEx write to a device waiting in OS UPGRADE mode - which is why
-`amidi -s` is the usual way to do it here. This editor already had the hard
-part: a hardened ALSA rawmidi sender, written because JUCE's sequencer path
-silently drops large transfers.
-
-So the **Firmware** tab is not really about sending. It is about not sending
-the wrong thing.
-
-### What the check refuses
-
-The file is inspected the moment it is chosen, and three mistakes are refused
-outright - each of them made by someone who believes they have the right
-file:
-
-| What | How it is caught |
-| --- | --- |
-| A corrupted or truncated download | A SysEx body cannot contain a byte with its high bit set, and the last message must be closed. A file that has been through anything text-shaped fails here. |
-| Another instrument's OS | Every message carries its model in the same byte the dump protocol uses. A Digitakt II image on a Digitakt is refused by name. |
-| A project backup sent as firmware | Both are large .syx files full of Elektron messages for the same model. Their *message shape* separates them. |
-
-Refusals name the offset or the model rather than just saying no:
-
-```
-REFUSED
-
-Byte 5000 is 0x9B, which cannot appear inside a SysEx message. The file is
-damaged - download it again and do not let anything edit it on the way.
-```
-
-```
-REFUSED
-
-This file is for Digitakt II (0x14), but the target is Digitakt (0x0A).
-Sending another instrument's OS is how a device is bricked.
-```
-
-### What it shows rather than judges
-
-The finer structure of an OS image is not documented by Elektron, so the
-check does not pretend to parse it. It reports what it found - size, message
-count, message sizes, the model byte - so a user who can see the facts can
-catch what the check could not. Anything unusual but not disqualifying (a
-file too small for an OS image, very few messages) becomes a warning and
-raises a third confirmation rather than a refusal.
-
-### The gate
-
-**Send** stays disabled until all of this is true:
-
-- the file passed,
-- a target instrument and a MIDI port are chosen,
-- you have confirmed the instrument is in OS UPGRADE mode and *says it is
-  waiting*,
-- and you have confirmed you will not cut the power.
-
-Then a final dialogue names the file, the instrument and the port, and
-defaults to no. Both confirmations are cleared after every run, so the next
-send has to be agreed to again rather than inherited.
-
-**Dry run** does everything except write to the port, and needs no promises:
-its whole purpose is to be safe to press.
-
-The transfer runs off the message thread - a multi-megabyte blocking write
-would otherwise freeze the window for the whole update, which looks exactly
-like a crash at the worst possible moment.
-
-### The procedure, on screen
-
-The steps are in the tab rather than in a manual you do not have open,
-because the one people miss is the one that matters - the instrument has to
-be waiting *before* anything is sent:
-
-```
-SETTINGS > SYSTEM > OS UPGRADE
-  or hold [FUNC] while switching it on, then press [TRIG 4].
-```
-
-When it finishes the instrument restarts by itself. Some updates then upgrade
-the bootstrap on that first restart; do not cut the power until it says it is
-done.
-
-### What has not been tested
-
-There is no genuine Elektron OS image in this repository and no instrument
-attached to the machine this was built on. The message framing and the
-position of the model byte are the same ones the dump code here already
-relies on, and the fixtures in `Tests/TestFirmware.cpp` are built to them -
-but the check has never been run against a real OS file, and no file has ever
-been sent to real hardware from this tab. Dry run first, and read what the
-report says about your file before you tick anything.
-
----
-
-## Recording
-
-The **Record** tab does two jobs that are easy to confuse, so they are kept
-apart on screen.
-
-### Sampling into a slot
-
-Choose a source, record, and the result lands in a pool slot, playable at
-once. It lives in memory only and is gone after quitting. The sources are:
-
-| Source | What it is |
-| --- | --- |
-| Audio input | Whatever the open device is hearing. With the Digitakt as the audio device that is the Digitakt itself, over USB. |
-| Hosted instruments | The eight VST/LV2 instruments summed, without the sample tracks on top. |
-| Master | Everything, exactly as it leaves the application. |
-| One track | A single track's own bus. |
-
-This is the resampling workflow: play an instrument, or the Digitakt, and
-keep the result as a sample you can trig.
-
-The capture is mono, because the destination is: Digitakt samples are mono and
-the pool stores mono. A stereo source is **averaged** on the way in, not
-summed - summing two correlated channels would add 6 dB and clip a source that
-was sitting just under the top.
-
-The buffer is sized once, before recording starts, and the recorder stops when
-it reaches the end rather than wrapping over its own beginning. An allocating
-recorder is a recorder that drops out, and a wrapping one quietly destroys the
-take you were making.
-
-**Trim silence** cuts the dead air at both ends, keeping 5 ms before the first
-transient so the attack is not clipped by the trim itself. The threshold is
-relative to the take's own peak, so a quiet recording is not mistaken for an
-empty one and trimmed away; a take that never crosses the threshold is kept
-whole. **Normalise** is offered rather than applied, because a loop meant to
-sit under something else should keep its level.
-
-### Recording to files
-
-Tick the master and whichever of the sixteen tracks you want, choose a folder,
-and press record: one stereo .wav each (24-bit unless
-the settings page says otherwise), written while the sequencer
-runs. Files are named for the session - `take_master.wav`, `take_T1.wav`,
-`take_M3.wav` - and a track that was not ticked writes no file.
-
-This is different from **Export WAV**, which renders offline and only produces
-the mixed master. Stems have to be recorded, because they are what actually
-happened, hosted instruments and all.
-
-The audio thread hands each block to a FIFO and a background thread does the
-file I/O, so it never waits for a disk. If the disk cannot keep up anyway, the
-panel says so rather than leaving you to find the gaps later.
-
-### How the buses work, and why the master is safe
-
-Each track's audio is collected on its own stereo bus **beside** the master,
-never instead of it: the master's code path does not change at all when a
-recorder is attached. That is worth stating precisely because it is the thing
-you would most want to be true and least like to test by ear - so the engine
-suite tests it directly, rendering the same pattern with and without a tap and
-checking the output is **bit-identical**.
-
-It also means the stems add back up to the master, because they are literally
-the same additions counted twice. That is checked twice over: inside the engine
-on the buses, and on the written files after a round trip through 24-bit.
-
-An audition is the one exception. It reaches the master and no stem: it is you
-listening, not part of the arrangement.
-
-The tap is attached only while something is recording, so an idle editor does
-not pay for any of this.
-
-### Audio inputs
-
-The editor asks the audio device for two inputs as well as two outputs, since
-without an input there is nothing to sample the Digitakt with. A machine with
-no input at all refuses that, so it falls back to outputs only - an editor that
-will not make a sound because it could not find a microphone would be worse
-than one that cannot sample. The log says which it got, and trying to record
-from an input that is not there is refused with an explanation rather than a
-recording that stays at 0.0 s.
-
----
-
-## Getting the groove onto the instrument
-
-The swing, the per-track shift and the probability live in the `.groove`
-sidecar because the bytes that would hold them inside a dump have never been
-identified. That keeps the dump byte-exact, but it strands the groove on this
-computer: it cannot be uploaded and it cannot be saved into a pattern.
-
-**Export MIDI** is the way out. Rather than writing timing the dump format will
-not accept, it writes the timing into the notes: every trig becomes a MIDI note
-placed at the moment it actually sounds, swing and shift already applied.
-
-The ticks come from the same `Groove::delayFor` the audio renderer and the live
-engine use, so a note in the file sits on the instant the render puts the
-sample. One piece of arithmetic, three consumers - and a test that fails the
-moment they drift apart.
-
-### What comes out
-
-A type-1 MIDI file at 960 ppq by default (a multiple of 96, so every nudge the
-Digitakt can express is a whole number of ticks), one chunk per track that has
-trigs, each on its own channel:
-
-```
-T1  ch 1    tick     0 = step  0.00
-            tick   960 = step  4.00
-T2  ch 2    tick   360 = step  1.50      <- 75 % swing, half a step late
-            tick   840 = step  3.50
-```
-
-Options: repetitions, resolution, whether to bake the groove in or write the
-straight grid, whether to roll the probability dice once or write every trig,
-which tracks, and the note length.
-
-Notes are clipped to just short of the next trig on their own track. Digitakt
-audio tracks are monophonic, and when the instrument is live recording an
-overlapping note can erase the trig before it - a note that outstays its step
-is not expressive here, it is destructive. The report says how many were
-shortened.
-
-### Playing it into the Digitakt
-
-With a port open the dialog also offers **Play into the device**, which sends
-the same event list out in real time, after one bar of count-in.
-
-On the instrument: make sure live recording is **not** quantised, then hold
-REC and double-tap PLAY to arm unquantised live recording. The Digitakt stores
-what arrives as micro timing on each trig. Two limits are the device's, not
-this program's: one event per step per track, and the trigs still land on the
-sixteenth grid with an offset, not between steps.
-
-### The micro-timing reading
-
-The Digitakt nudges a trig in units of 1/384 of a whole note - 1/24 of a
-sixteenth step, reaching 23 units, which is everything up to but not including
-the next step. So the swings it can store are exactly 50 % + n x 2.0833 %, and
-most slider positions fall between two of them.
-
-The export dialog says which one yours lands on, so the groove can also be
-dialled in by hand with no computer attached:
-
-```
-On the instrument: nudge every off-beat trig by +1/32 (12/384), which is exact.
-On the instrument: nudge every off-beat trig by +1/128 (3/384), the nearest it
-can store - that is 56.25 % against your 56.50 %.
-```
-
-A MIDI tick at 960 ppq and 120 BPM is 0.52 ms, about a tenth of the device's
-own 5.2 ms nudge, so nothing is lost on the way in. A shift given in
-milliseconds lands on the nearest tick; the tests pin that error at half a tick
-and prove it does not accumulate.
-
----
-
-## Why this is a port, not a wrapper
-
-JUCE is C++ and the previous tool was Python, so wrapping would have meant
-shipping a Python runtime and marshalling 27 KB dumps across a process
-boundary on every edit. Instead the format layer was ported to C++
-(`DigitaktCore.h/.cpp`, ~1,100 lines) and the Python tool is left intact for
-scripting.
-
-**The port is verified, not assumed.** `DigitaktCore` has no JUCE dependency,
-so it compiles and tests standalone. One of those tests builds a pattern with
-a known set of edits and writes it out; the Python implementation builds the
-same pattern independently. The two files hash identically:
-
-```
-python:  31613 bytes  sha256 94909e823e477dbf25a7bd148eb24e3c
-c++   :  31613 bytes  sha256 94909e823e477dbf25a7bd148eb24e3c
-```
-
-That matters because a dump is ~27 KB of which this code models about 2%.
-Everything else is captured verbatim and written back untouched. All ten
-Digitakt storage versions round-trip byte-for-byte, enforced by the tests.
+| | |
+|---|---|
+| Keys and knobs | Click. Drag or scroll a knob, click it to press it. Shift-click or right-click holds a key down, `Esc` lets go of all |
+| From the keyboard | see below |
+| MIDI | In a DAW from the track, in the program from the port chosen under **Options**. As on the real one, channels 1-8 play the tracks |
+| Tempo | In a DAW it follows tempo, start and stop. It always begins its pattern from the front, so it waits for the next bar. The parameter **Follow the DAW** switches that off |
+| What is saved | In a DAW everything, samples included, in the DAW's project: every instance is a Digitakt of its own. The program goes on where it was closed |
+| Audio inputs | For sampling. The program mutes them at first, against feedback, and says so in a yellow bar: **Settings...** there switches them on. In the VST3 the input is there but off until the DAW switches it on |
+| Sample rate | 48 kHz inside. At other rates it is converted, 2 ms later |
+
+**The keyboard holds keys**, here and in the editor's window of it: a key on the
+Digitakt is down as long as yours is. So hold `F` and click PLAY, or hold `4`
+and drag knob A for a parameter lock.
+
+| | |
+|---|---|
+| `F` `P` `B` `T` | FUNC, PTN, BANK, TRK |
+| `M` `R` `S` `Space` | TEMPO, REC, STOP, PLAY |
+| `1`-`8`, `Ctrl`+`1`-`8` | steps 1-8, steps 9-16 (macOS: `Cmd`, browser: `Shift`) |
+| `Enter`, `Backspace`, arrows | YES, NO, arrows |
+
+In a DAW this works only if the DAW passes its keys on to plug-ins.
+
+The program and the editor share one Digitakt, so only one of them can have it
+on at a time.
+
+### Samples
+
+**The factory samples are missing**, as Elektron's file does not contain them:
+the factory patterns are there but silent until you give them samples. **LOAD
+SAMPLES** on the front, or dropping files on it, puts audio files into the
+folder `incoming` on its +Drive, while it runs. Then put them into the project as
+on the real one, under SETTINGS > SAMPLES. From the editor, **Send** does both.
+
+### What it needs, and what it cannot do
+
+It takes about 40 % of one core on the slow server it was developed on, in any
+block size. It has not been run on a Raspberry Pi. USB, Overbridge and OS updates
+are not emulated.
+
+Its files are in `~/.config/digitakt-editor/digitakt` (macOS:
+`~/Library/Application Support/digitakt-editor/digitakt`, Windows:
+`%APPDATA%\digitakt-editor\digitakt`): the OS, the +Drive with all projects and
+samples, and where it was. Delete that folder to start over.
+
+**From an older version of this editor:** the emulator used to be a Python
+program in the folder `emulator` beside it. That is no longer used and can be
+deleted. Its projects are not taken over; download them into the editor with the
+old version first if you need them.
+
+**What was tested, with OS 1.53 and 1.54 on Linux:** the processor against another
+emulator with some ten thousands of random instructions; the +Drive's format
+byte for byte against digiemu's; patterns with their samples sent from the editor
+to it while it runs, heard, and read back; downloads; its clock at several tempos; the VST3 in a test host at
+44.1, 48 and 96 kHz with saving and loading. It has not been tried in a real DAW
+or with a real sound card. On Windows and macOS it has only been compiled.
+
+OS 1.53 damages a free piece of its own memory at its very first start, when it
+unpacks 512 KB into 256 KB. A real device forgets that with the next power-on, so
+the setup switches the emulated one off and on once.
 
 ---
 
@@ -1034,8 +652,9 @@ Digitakt storage versions round-trip byte-for-byte, enforced by the tests.
 ./build.sh web       # for the browser
 ./build.sh vsti      # the VST3 instrument
 ./build.sh all       # all four
+./build.sh digiemu-standalone   # only the emulated Digitakt
+./build.sh digiemu-vst          # the same as a VST3 instrument
 ./build.sh bench     # a test of how much of this machine it needs
-./build.sh emulator  # an emulated Digitakt, see above
 ./build.sh docs      # the manual and the cheat sheet as PDF
 ```
 
@@ -1048,7 +667,7 @@ the `apt` line that installs them.
 | Option | Effect |
 |---|---|
 | `--clean` | Start over instead of building only what changed |
-| `--install` | Also copy the VST3 and the programs to where the system looks for them |
+| `--install` | Also copy the VST3 and the programs to where the system looks for them; on Linux the windowed ones get a menu entry with the icon |
 | `--tests` | Also build and run the tests |
 | `-jN` | Compilers at once. Without it, one per processor, or fewer when memory is short |
 
@@ -1353,6 +972,7 @@ Pattern format and files (no JUCE unless noted)
   DigitaktCore         pattern format, sample-lock lanes, steps 65-128
   BlankData            blank patterns v0-v9, generated
   PatternJson          the JSON pattern files (JUCE)
+  TrackLengths         PER TRACK lengths between a dump and the groove
   Groove               swing, shift, chance, cut groups, track lengths, sidecar
   UndoHistory.h        snapshot undo that merges drags
 
@@ -1379,7 +999,20 @@ Digitakt
   ApiClient            requests, timeouts, upload queue
   SampleImport         audio file to mono 48 kHz to +Drive format
   MidiOut.h            a MIDI port, or the emulated Digitakt in its place
-  EmulatorLink         the emulated Digitakt: starting it, MIDI, sound
+  EmulatorLink         the emulated Digitakt in the editor: MIDI and sound
+  EmulatorSend         a pattern with its samples for the emulated Digitakt
+  EmulatorSettings     File > Settings > Emulator
+  AppIcon.h            the icon on the windows; the files are in Assets/
+
+The emulated Digitakt (Source/Digiemu)
+  Cpu                  the ColdFire processor (no JUCE, like the next four)
+  Machine              the board around it: timers, DMA, serial, audio, card
+  Card, Drive          the memory card and the +Drive's file system
+  Archive.h            saving and loading its state
+  Digitakt             the whole instrument: OS file, keys, display, sound
+  EmulatedDigitakt     runs it: files, thread, sample rates, samples
+  PanelComponent       its front
+  Plugin               digiemu as a VST3 and a program
   Firmware             checks an OS file before it is sent (no JUCE)
 
 Window and VSTi
@@ -1401,6 +1034,7 @@ Without X
   Headless/Console     what differs between Linux, macOS and Windows consoles
   Terminal/Screen      drawing, menus and dialogs on ncurses (Windows: PDCurses)
   Terminal/Tui         the terminal version
+  Terminal/TuiEmulator the emulated Digitakt's front as text
   Web/HttpServer       a small web server and its access rules
   Web/Api              what the page can ask for and do
   Web/page.html        the page, compiled into the program
@@ -1410,7 +1044,6 @@ Tools
   dtk-hostcheck        loads one plugin and nothing else, to isolate crashes
   dtk-bench            how much of this machine the engine takes
   build-docs.sh        makes the manual and cheat sheet PDFs
-  emulator/            install.sh, bridge.py, midi_port.py and their tests
   debug-plugin.sh      runs a plugin under gdb and reports the fault
 
 docs
@@ -1421,13 +1054,13 @@ docs
 
 | Test | Checks | Covers |
 |---|---|---|
-| TestCore | 46 | format, round trip, sample locks, requests |
+| TestCore | 55 | format, round trip, sample locks, requests, versions 9 and 10 |
 | TestLongPattern | 36 | patterns over 64 steps and their files |
 | TestPatternJson | 24 | the JSON pattern files |
-| TestGroove | 55 | groove maths, sidecar, undo |
+| TestGroove | 73 | groove maths, sidecar, undo |
 | TestGrooveMidi | 71 | MIDI export and micro timing |
 | TestArrangement | 93 | shaping, chain, phrase lanes, rendering |
-| TestEngine | 88 | step timing, voices, track lengths, clock, notes, sound from outside |
+| TestEngine | 94 | step timing, voices, track lengths, clock, notes, sound from outside |
 | TestRack | 11 | plugin hosting with stand-in plugins |
 | TestPluginWindow | 20 | the window around an instrument: buttons, size, position |
 | TestPatternGrid | 14 | choosing a track's sample: keys, menu, undo |
@@ -1437,11 +1070,14 @@ docs
 | TestSampleImport | 15 | downmix, resampling, header |
 | TestFirmware | 46 | OS file check |
 | TestSync | 43 | following a DAW, notes from it, two Link programs, web access rules |
-| TestEmulator | 35 | MIDI, sound, start and end of the emulated Digitakt, when it is listed |
+| TestEmulator | 34 (62) | the emulated Digitakt: processor, +Drive, OS file, MIDI; in brackets with an OS file |
+| TestDigiemu | 3 (48) | digiemu.vst3 like in a DAW: rates, tempo, saving; in brackets with an OS file |
 | TestPlugin | 15 | loads the finished VST3 like a DAW does |
 
-789 checks in total. `./build.sh all --tests` runs all 18 suites; TestSync,
-TestEmulator and TestPlugin come with the versions they test. The rack tests
+824 checks in total. `./build.sh all digiemu-vst --tests` runs all 19 suites;
+TestSync, TestEmulator, TestPlugin and TestDigiemu come with the versions they
+test. The last two lines of the table do much more with the variable
+`DIGITAKT_OS` set to Elektron's OS file, and `DIGITAKT_OS2` to another version. The rack tests
 use stand-in plugins that report more than stereo and change channel count
 mid-session, so the hosting bugs that only show up with a real VST are caught
 without one installed. The engine
@@ -1457,9 +1093,6 @@ and no other, audio-track trigs never leak into the rack, and MIDI trigs with
 nothing loaded stay silent instead of crashing. Live input is checked the same
 way: channel 9 reaches M1 for notes and CC alike, a channel below the base is
 ignored rather than wrapped, and the two audio mutes are independent.
-
-The emulator's side has tests of its own in Tools/emulator (`test_midi_port.py`,
-`test_bridge.py`), which run real ColdFire code on digiemu's processor.
 
 The earlier Python package is a separate download, for scripting and batch work —
 its `--map` option for custom MIDI channel routing has no GUI equivalent yet.
@@ -1650,11 +1283,19 @@ build is a zero-padded number that compares correctly:
 | 1.30 | 0053 | 6 | 5 |
 | 1.40 | 0070 | 7 | 6 |
 | 1.50 - 1.52A | 0084 - 0097 | **9** | 7 |
+| 1.53 | 0104 | 10 | 8 |
+| 1.54 | 0107 | 10 | 8 |
 
 So **OS 1.52 writes pattern storage version 9**, which is what the app defaults
 to anyway. A build newer than this table still works - it falls back to the
 newest known versions and says so, rather than refusing outright the way
 elk-herd does.
+
+**OS 1.53 and 1.54 write version 10.** It has the layout of 9 with other version numbers
+(found with the emulated Digitakt: 56 of its factory patterns are read and rebuilt
+byte for byte). 1.53 also takes in a 9. An older OS ignores a 10, so when you send
+one to a real Digitakt with an older OS, or one the editor does not know, it goes
+over as a 9.
 
 ### A note on how the raw port is opened
 
@@ -1699,14 +1340,18 @@ Format knowledge, offset tables and blank pattern data are Mark Lentczner's
 work in [elk-herd](https://github.com/mzero/elk-herd), BSD 2-Clause,
 © 2017–2025. This port carries the same licence. Not affiliated with Elektron.
 
-The emulated Digitakt is [digiemu](https://github.com/irpina/digiemu) in the
-version of [orwell68](https://github.com/orwell68/digiemumac), GPLv2 or later,
-based on [digikit](https://github.com/m-dwyer/digikit). It is downloaded by
-`./build.sh emulator` and runs as a program of its own. The files in
-Tools/emulator carry its licence.
+The emulated Digitakt is a C++ rewrite of
+[digiemu](https://github.com/irpina/digiemu) in the version of
+[orwell68](https://github.com/orwell68/digiemumac), which is based on
+[digikit](https://github.com/m-dwyer/digikit). How the hardware behaves and how
+the +Drive is laid out was found out there. The processor is new: digiemu uses
+Unicorn, whose licence (GPLv2 only) does not go together with JUCE's.
 
-The other parts have licences of their own: JUCE is AGPLv3 (or commercial) and
-Ableton Link is GPLv2 or later. Building and using the programs for yourself
+### Licences
+
+Source/Digiemu is GPLv3 or later, which digiemu's "GPLv2 or later" allows. The
+rest of this project's own code is BSD 2-Clause, see LICENSE.txt. JUCE is AGPLv3
+(or commercial) and Ableton Link is GPLv2 or later. Building and using the programs for yourself
 asks nothing of you. If you pass built programs on, they fall under the AGPLv3
 as a whole, which means offering the source with them. "Ableton" is a trademark
 of Ableton AG, which has nothing to do with this project; VST is a trademark of

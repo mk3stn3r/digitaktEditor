@@ -7,15 +7,15 @@
 #   ./build.sh tui           for the terminal    -> dist/digitakt-tui
 #   ./build.sh web           for the browser     -> dist/digitakt-web
 #   ./build.sh vsti          VST3 instrument     -> dist/Digitakt Pattern Editor.vst3
-#   ./build.sh all           all four programs
+#   ./build.sh all           these four
+#   ./build.sh digiemu-standalone   only the emulated Digitakt -> dist/digiemu
+#   ./build.sh digiemu-vst          the same as a VST3 instrument -> dist/digiemu.vst3
 #   ./build.sh bench         measures this machine -> dist/dtk-bench
-#   ./build.sh emulator [Digitakt_OS1.53.syx]
-#                            an emulated Digitakt for when none is connected; the
-#                            file is Elektron's operating system, from their site
 #   ./build.sh docs          manual, cheat sheet -> docs/MANUAL.pdf, docs/CHEATSHEET.pdf
 #
 #   --clean      start over instead of building only what changed
-#   --install    also copy the VST3 to ~/.vst3 and the programs to ~/.local/bin
+#   --install    also copy the VST3 to ~/.vst3 and the programs to ~/.local/bin,
+#                and on Linux put the windowed ones into the menu
 #                (macOS: ~/Library/Audio/Plug-Ins/VST3 and ~/Applications)
 #   --universal  macOS: for Apple silicon and Intel in one
 #   --tests      also build and run the tests
@@ -30,8 +30,9 @@ cd "$(dirname "$0")"
 usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; }
 
 if [ "$1" = emulator ]; then
-    shift
-    exec Tools/emulator/install.sh "$@"
+    echo "The emulated Digitakt is a part of the editor now; nothing has to be installed."
+    echo "Tools > Set Up Emulated Digitakt asks for the OS file from elektron.se."
+    exit 0
 fi
 
 what="" docs=no clean=no install=no tests=OFF jobs="" universal=no
@@ -39,7 +40,7 @@ os=$(uname -s)
 for a in "$@"; do
     case "$a" in
         x11|window) what="$what x11" ;;
-        tui|web|vsti|bench|all) what="$what $a" ;;
+        tui|web|vsti|bench|all|digiemu-vst|digiemu-standalone) what="$what $a" ;;
         docs)      docs=yes ;;
         --clean)   clean=yes ;;
         --install) install=yes ;;
@@ -54,7 +55,7 @@ done
 
 # A compiler takes up to JOB_MB of memory. More of them than fit make the
 # machine swap, which is far slower than running fewer.
-case "$what" in *x11*|*vsti*|*all*) JOB_MB=1600 ;; *) JOB_MB=700 ;; esac
+case "$what" in *x11*|*vsti*|*all*|*digiemu*) JOB_MB=1600 ;; *) JOB_MB=700 ;; esac
 if [ -z "$jobs" ]; then
     jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
     if [ "$os" = Darwin ]; then         # macOS gives back what others need
@@ -91,8 +92,8 @@ for tool in cmake git pkg-config; do
 done
 command -v c++ >/dev/null || missing="$missing build-essential"
 need alsa libasound2-dev
-case "$what" in *tui*|*all*) need ncursesw libncurses-dev ;; esac
-case "$what" in *x11*|*vsti*|*all*)
+case " $what " in *" tui "*|*" all "*) need ncursesw libncurses-dev ;; esac
+case "$what" in *x11*|*vsti*|*all*|*digiemu*)
     need x11 libx11-dev;           need xext libxext-dev
     need xinerama libxinerama-dev; need xrandr libxrandr-dev
     need xcursor libxcursor-dev;   need xcomposite libxcomposite-dev
@@ -126,7 +127,9 @@ elif [ -z "$JUCE_PATH" ]; then
                 https://github.com/juce-framework/JUCE.git "$JUCE_PATH"; }
     fi
 fi
-if [ -z "$LINK_PATH" ]; then
+# The emulated Digitakt alone has no use for Link.
+case " $what " in *" x11 "*|*" tui "*|*" web "*|*" vsti "*|*" bench "*|*" all "*) link=ON ;; *) link=OFF ;; esac
+if [ -z "$LINK_PATH" ] && [ $link = ON ]; then
     LINK_PATH="$PWD/.deps/link"
     [ -f "$LINK_PATH/modules/asio-standalone/asio/include/asio.hpp" ] || {
         echo "== Downloading Ableton Link (once)"
@@ -137,10 +140,10 @@ if [ -z "$LINK_PATH" ]; then
 fi
 
 # Where things go, which is the only other difference between the systems.
-app="Digitakt Pattern Editor" programs="$HOME/.local/bin" plugins="$HOME/.vst3" apps="$HOME/.local/bin"
+app="Digitakt Pattern Editor" digiemu="digiemu" programs="$HOME/.local/bin" plugins="$HOME/.vst3" apps="$HOME/.local/bin"
 set --
 if [ "$os" = Darwin ]; then
-    app="Digitakt Pattern Editor.app" plugins="$HOME/Library/Audio/Plug-Ins/VST3" apps="$HOME/Applications"
+    app="Digitakt Pattern Editor.app" digiemu="digiemu.app" plugins="$HOME/Library/Audio/Plug-Ins/VST3" apps="$HOME/Applications"
     [ $universal = no ] || set -- "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
 fi
 
@@ -156,10 +159,29 @@ take() {        # take <file or folder in the build> <where it goes>
     echo "   $2/$(basename "$1")"
 }
 
+menu() {        # menu <name> <program> <file name>: an entry with the icon
+    [ "$install" = yes ] && [ "$(uname -s)" = Linux ] || return 0
+    share="${XDG_DATA_HOME:-$HOME/.local/share}"
+    mkdir -p "$share/applications" "$share/icons/hicolor/256x256/apps" "$share/icons/hicolor/48x48/apps"
+    cp Assets/icon-256.png "$share/icons/hicolor/256x256/apps/digitakt-editor.png"
+    cp Assets/icon-48.png "$share/icons/hicolor/48x48/apps/digitakt-editor.png"
+    cat > "$share/applications/$3.desktop" <<END
+[Desktop Entry]
+Type=Application
+Name=$1
+Exec="$apps/$2"
+Icon=digitakt-editor
+StartupWMClass=$1
+Categories=AudioVideo;Audio;Midi;
+END
+    echo "   $share/applications/$3.desktop"
+}
+
 for v in $what; do
-    x11=OFF tui=OFF web=OFF vsti=OFF only=""
+    x11=OFF tui=OFF web=OFF vsti=OFF emuvst=OFF emuapp=OFF only=""
     case $v in
         x11) x11=ON ;; tui) tui=ON ;; web) web=ON ;; vsti) vsti=ON ;;
+        digiemu-vst) emuvst=ON ;; digiemu-standalone) emuapp=ON ;;
         bench) web=ON only=dtk-bench ;;
         all) x11=ON tui=ON web=ON vsti=ON ;;
     esac
@@ -169,7 +191,8 @@ for v in $what; do
     cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Release \
           -DJUCE_PATH="$JUCE_PATH" -DLINK_PATH="$LINK_PATH" \
           -DDTK_BUILD_X11=$x11 -DDTK_BUILD_TUI=$tui -DDTK_BUILD_WEB=$web \
-          -DDTK_BUILD_VSTI=$vsti -DDTK_BUILD_TESTS=$tests "$@" >/dev/null
+          -DDTK_BUILD_VSTI=$vsti -DDTK_BUILD_TESTS=$tests -DDTK_LINK=$link \
+          -DDTK_BUILD_DIGIEMU_VST=$emuvst -DDTK_BUILD_DIGIEMU_APP=$emuapp "$@" >/dev/null
     if [ -n "$only" ]; then
         cmake --build "$dir" -j "$jobs" --target $only
         take "$dir/$only" "$programs"
@@ -181,7 +204,11 @@ for v in $what; do
 
     echo "== $v is ready"
     [ $x11 = OFF ]  || take "$dir/DigitaktPatternEditor_artefacts/Release/$app" "$apps"
+    [ $x11 = OFF ]  || menu "Digitakt Pattern Editor" "$app" digitakt-editor
     [ $tui = OFF ]  || take "$dir/digitakt-tui" "$programs"
     [ $web = OFF ]  || take "$dir/digitakt-web" "$programs"
     [ $vsti = OFF ] || take "$dir/DigitaktPlugin_artefacts/Release/VST3/Digitakt Pattern Editor.vst3" "$plugins"
+    [ $emuvst = OFF ] || take "$dir/Digiemu_artefacts/Release/VST3/digiemu.vst3" "$plugins"
+    [ $emuapp = OFF ] || take "$dir/Digiemu_artefacts/Release/Standalone/$digiemu" "$apps"
+    [ $emuapp = OFF ] || menu "digiemu" "$digiemu" digiemu
 done

@@ -1,5 +1,7 @@
 #include "Tui.h"
 
+#include "../EmulatorSend.h"
+
 #include "../Log.h"
 
 using namespace term;
@@ -33,6 +35,7 @@ void Tui::run (const std::atomic<bool>& quitRequested)
     {
         juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
         session.engine.takeWrapped();
+        session.stopEmulatorIfAlone();
         if (const auto now = juce::Time::getMillisecondCounter(); now - scanned >= 2000)
         {
             scanned = now;
@@ -52,14 +55,16 @@ void Tui::run (const std::atomic<bool>& quitRequested)
         const bool playing = session.engine.isPlaying();
         const auto since = playing ? session.engine.stepsSinceStart() : (int64_t) -1;
         const auto now = juce::Time::getMillisecondCounter();
-        if (changed || since != shown || now - drawn >= 200)
+        const bool emulator = view == View::emulator;
+        if (changed || since != shown || now - drawn >= (emulator ? 50u : 200u))
         {
             draw();
             shown = since;
             drawn = now;
         }
-        const auto e = read (playing ? 15 : 30);
+        const auto e = read (playing || emulator ? 15 : 30);
         live();
+        releaseKeys();
         changed = e.key != none;
         if (changed) handle (e);
         if (quitRequested.load()) break;        // the terminal is going away
@@ -78,7 +83,7 @@ void Tui::draw()
         return;
     }
     drawTop();
-    if (view == View::grid) drawGrid(); else drawSamples();
+    if (view == View::grid) drawGrid(); else if (view == View::samples) drawSamples(); else drawEmulator();
     drawBottom();
 }
 
@@ -139,7 +144,7 @@ void Tui::drawGrid()
         put (cellX (16) - 1, y, upright, panelDim);
 
         const int length_ = groove.trackLength (t, p->length());
-        const int head = playing < 0 ? -1 : dtk::Groove::stepFor (groove, t, playing, since);
+        const int head = playing < 0 ? -1 : dtk::Groove::stepFor (groove, t, playing, since, p->length());
 
         for (int c = 0; c < steps; ++c)
         {
@@ -248,14 +253,14 @@ void Tui::drawSamples()
     for (int i = 0; i < rows && poolScroll + i <= SamplePool::lastUsableSlot; ++i)
     {
         const int s = poolScroll + i;
-        const auto& held = session.pool.slot (s);
+        const auto& sample = session.pool.slot (s);
         const Role r = s == slot ? (poolFocused ? cursor : cursorOff)
-                     : used[(size_t) s] ? trigSample : held.empty() ? panelDim : panel;
+                     : used[(size_t) s] ? trigSample : sample.empty() ? panelDim : panel;
         field (half + 1, 3 + i, width() - half - 2, juce::String (s).paddedLeft (' ', 4) + "  "
-               + (held.empty() ? juce::String ("-") : shorten (held.name, width() - half - 18)), r);
-        if (! held.empty())
+               + (sample.empty() ? juce::String ("-") : shorten (sample.name, width() - half - 18)), r);
+        if (! sample.empty())
         {
-            const auto length = juce::String (held.seconds(), 2) + " s";
+            const auto length = juce::String (sample.seconds(), 2) + " s";
             put (width() - 2 - length.length(), 3 + i, length, r);
         }
     }
@@ -268,6 +273,8 @@ void Tui::drawBottom()
     if (view == View::samples)
         line = "Tab other panel  Enter load  Space hear  t use for track "
              + juce::String (dtk::trackLabel (track)) + "  Del empty  F7 back";
+    else if (view == View::emulator)
+        line = "Knobs asdfghjk up, ASDFGHJK down, z Z level. FUNC waits for a key. Esc back";
     else if (auto* p = session.pattern())
     {
         const auto s = p->get (track, step);
@@ -300,6 +307,7 @@ void Tui::drawBottom()
         juce::String name = names[i];
         if (i == 4 && session.engine.isPlaying()) name = "Stop";
         if (i == 6 && view == View::samples)      name = "Grid";
+        if (view == View::emulator)               name = emulatorKeyName (i);
         const juce::String number (i + 1);
         put (i * each, y + 2, number, keyNumber, true);
         field (i * each + number.length(), y + 2, each - number.length() - (i < 9 ? 1 : 0), shorten (name, 7), keyLabel);
@@ -322,11 +330,17 @@ void Tui::handle (const Event& e)
             }
         }
         else if (e.y == height() - 1)
-            perform ((Action) (actHelp + juce::jmin (9, e.x / (width() / 10))));
+        {
+            const int i = juce::jmin (9, e.x / (width() / 10));
+            if (view == View::emulator) emulatorKey (f1 + i); else perform ((Action) (actHelp + i));
+        }
         else if (view == View::grid) clickGrid (e.x, e.y);
-        else                         clickSamples (e.x, e.y);
+        else if (view == View::samples) clickSamples (e.x, e.y);
+        else                         clickEmulator (e.x, e.y);
         return;
     }
+    // All the keys are the Digitakt's then; the menus are a click away.
+    if (view == View::emulator && emulatorKey (e.key)) return;
     if (e.key >= f1 && e.key < f1 + 10) { perform ((Action) (actHelp + e.key - f1)); return; }
 
     switch (e.key)
@@ -352,7 +366,7 @@ void Tui::handle (const Event& e)
         case '-': session.setTempo (std::ceil (session.tempo()) - 1.0); return;
         default: break;
     }
-    if (view == View::grid) gridKey (e.key); else samplesKey (e.key);
+    if (view == View::grid) gridKey (e.key); else if (view == View::samples) samplesKey (e.key);
 }
 
 void Tui::select (int t, int s)
@@ -619,7 +633,10 @@ std::vector<Tui::MenuItem> Tui::menu (int index)
                 { s.receiving() ? "Stop Receiving and Load" : "Receive from Digitakt", "Ctrl+R", actReceive, -1, true },
                 { "Send to Digitakt...", "Ctrl+U", actSend, -1, out }, line,
                 { "Drive the Digitakt Live", "", actDrive, remote.enabled, out },
-                { "M1-M8 to the MIDI Output", "", actMidiOut, remote.sendMidiTracks, out } });
+                { "M1-M8 to the MIDI Output", "", actMidiOut, remote.sendMidiTracks, out }, line,
+                { "Emulated Digitakt", "", actEmulator, session.emulatorOn(), true },
+                { "Switch Emulated Digitakt Off", "", actEmulatorOff, -1, session.emulatorOn() },
+                { "Set Up Emulated Digitakt...", "", actEmulatorSetup, -1, ! session.emulatorOn() } });
             return m;
         }
         case 4: return { { "Refresh the Screen", "", actRefresh, -1, true } };
@@ -794,6 +811,9 @@ void Tui::perform (Action a)
         case actSend:       send(); break;
         case actDrive:      session.setDriveDigitakt (! session.engine.remoteConfig().enabled); break;
         case actMidiOut:    session.setMidiTracksOut (! session.engine.remoteConfig().sendMidiTracks); break;
+        case actEmulator:   openEmulator(); break;
+        case actEmulatorOff: letGo(); if (view == View::emulator) view = View::grid; session.switchEmulatorOff(); break;
+        case actEmulatorSetup: setUpEmulator(); break;
         case actRefresh:    term::close(); term::open(); break;
         case actLog:        message ("Log file", dtklog::file().getFullPathName()); break;
         case actAbout:
@@ -931,7 +951,7 @@ void Tui::editSettings()
 
     const auto rate = rates[i[1].index].getDoubleValue();
     const int buffer = buffers[i[2].index].getIntValue();
-    if (names[i[0].index] != setup.outputDeviceName || rate != setup.sampleRate || buffer != setup.bufferSize)
+    if (names[i[0].index] != setup.outputDeviceName || ! juce::exactlyEqual (rate, setup.sampleRate) || buffer != setup.bufferSize)
         if (const auto problem = session.setAudio (names[i[0].index], rate, buffer); problem.isNotEmpty())
             message ("Audio", problem, true);
 
@@ -997,6 +1017,13 @@ void Tui::send()
     auto* d = session.dump();
     if (d == nullptr) return;
     if (session.outputIndex < 0) { session.say ("Choose a MIDI output first: File > Settings.", true); return; }
+    if (session.emulatorOn())
+    {
+        if (ask ("Send to the emulated Digitakt", "The pattern goes into slot " + emulatorSend::slotName (d->index)
+                 + " of the project that is open there, with the samples it uses. What is in that slot is overwritten.", { "Send", "Cancel" }) == 0)
+            session.send (false);
+        return;
+    }
     const bool isLong = session.pattern()->patternKit().isLong();
     if (ask (isLong ? "Send steps 1-64" : "Send to the Digitakt",
              "On the Digitakt: SETTINGS > SYSEX DUMP > SYSEX RECEIVE > PATTERN, choose the slot, and "

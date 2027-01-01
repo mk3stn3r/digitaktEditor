@@ -210,7 +210,7 @@ int main (int argc, char** argv)
 
         // Newer than the table: usable, but flagged as a guess.
         const auto future = storageVersionsForBuild (Device::digitakt, "0120");
-        check (future && future->patternAndKit == 9,
+        check (future && future->patternAndKit == 10,
                "a newer build falls back to the newest known versions");
         check (buildIsNewerThanKnown (Device::digitakt, "0120"),
                "and is reported as newer than the table");
@@ -366,6 +366,36 @@ int main (int argc, char** argv)
         ed.setSampleSlot (0, 17);
         writeFile (outDir + "/cpp_xcheck.syx", buildSysExFile ({ makePatternKitDump (pk, 3) }));
         std::cout << "\n  wrote " << outDir << "/cpp_xcheck.syx for the Python cross-check\n";
+    }
+
+    // Storage version 10, which OS 1.53 writes.
+    {
+        auto pk = blankPatternKit (9);
+        PatternEditor (pk).setTrig (1, 4, true);
+        PatternEditor (pk).setSampleLock (1, 4, 42);
+        const auto nine = pk.toBytes();
+        check (setStorageVersion (pk, 10), "9 becomes 10");
+        const auto ten = pk.toBytes();
+        int changed = 0;
+        for (size_t i = 0; i < ten.size(); ++i) if (ten[i] != nine[i]) ++changed;
+        check (ten.size() == nine.size() && changed == 10, "in ten version numbers and nothing else");
+        auto back = PatternKit::fromBytes (ten);
+        check (back.toBytes() == ten && PatternEditor (back).sampleLock (1, 4) == 42, "a 10 is read and written, locks too");
+        check (setStorageVersion (back, 9) && back.toBytes() == nine, "and turns back into the same 9");
+        auto each = blankPatternKit (10);
+        each.pattern.skip2[5] = 1;
+        each.pattern.skip2[9] = 1;
+        for (auto& t : each.pattern.tracks) t.skip2[9] = 12;
+        each.pattern.tracks[4].skip2[9] = 24;
+        check (each.pattern.hasTrackLengths() && each.pattern.length() == 24, "with a length for each track the longest counts");
+        each.pattern.setLength (32);
+        check (! each.pattern.hasTrackLengths() && each.pattern.length() == 32, "until one is set for all");
+        auto old = blankPatternKit (8);
+        check (! setStorageVersion (old, 10) && blankPatternKit (10).pattern.version.value == 10, "older ones are left alone");
+        const auto v153 = storageVersionsForBuild (Device::digitakt, "0104");
+        check (v153 && v153->patternAndKit == 10 && osVersionForBuild (Device::digitakt, "0104") == "1.53", "OS 1.53 writes 10");
+        const auto v154 = storageVersionsForBuild (Device::digitakt, "0107");
+        check (v154 && v154->patternAndKit == 10 && osVersionForBuild (Device::digitakt, "0107") == "1.54" && ! buildIsNewerThanKnown (Device::digitakt, "0107"), "and so does 1.54");
     }
 
     std::cout << "\n" << (checks - failures) << "/" << checks << " passed\n";

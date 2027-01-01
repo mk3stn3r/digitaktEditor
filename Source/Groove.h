@@ -56,6 +56,7 @@ struct Groove
     static constexpr double straightSwing = 50.0;
     static constexpr double maxSwing = 75.0;
     static constexpr double maxShiftMs = 60.0;
+    static constexpr int maxRestart = 1024;
 
     struct Track
     {
@@ -87,6 +88,12 @@ struct Groove
 
     double swing { straightSwing };
     std::array<Track, maxTracks> tracks;
+    /** All tracks start over after so many steps, whatever their lengths; 0 =
+        never. M.LEN on the instrument. */
+    int restart { 0 };
+    /** The instrument's PER TRACK switch was on in a pattern from there. Kept
+        so that the pattern goes back the way it came. */
+    bool perTrack { false };
 
     bool isDefault() const;
     void clear() { *this = Groove {}; }
@@ -95,7 +102,11 @@ struct Groove
     /** The step a track plays. `patternStep` is the position in the pattern,
         `sinceStart` counts steps without ever wrapping. Live playback, WAV and
         MIDI export all ask here, so they cannot disagree. */
-    static int stepFor (const Groove&, int track, int patternStep, int64_t sinceStart);
+    static int stepFor (const Groove&, int track, int patternStep, int64_t sinceStart,
+                        int patternLength);
+    /** The same from loose numbers, for the audio thread. */
+    static int stepFor (int trackLength, int restart, int patternStep, int64_t sinceStart,
+                        int patternLength);
 
     int  trackLength (int track, int patternLength) const;
     bool anyTrackLengths() const;

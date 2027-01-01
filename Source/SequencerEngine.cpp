@@ -51,6 +51,8 @@ void SequencerEngine::buildSnapshot (const dtk::PatternKit& pk,
     s.tempo  = pk.pattern.tempo();
     s.length = juce::jlimit (1, maxSteps, pk.totalLength());
 
+    s.restart = juce::jmax (0, groove.restart);
+
     for (int t = 0; t < numTracks; ++t)
     {
         s.trackSwing[t]   = dtk::Groove::effectiveSwing (groove, t);
@@ -150,6 +152,9 @@ void SequencerEngine::setRemoteConfig (RemoteConfig c)
 {
     c.firstTrackChannel = juce::jlimit (1, 16, c.firstTrackChannel);
     const juce::SpinLock::ScopedLockType sl (remoteLock);
+    // An instrument only starts at the front of its pattern, so one that is
+    // connected in the middle has to wait for that.
+    if (c.enabled && ! remote.enabled) remoteJoin.store (true);
     remote = c;
 }
 
@@ -328,6 +333,16 @@ bool SequencerEngine::rollFires (float probability)
 
 void SequencerEngine::fireStep (int step, int sampleOffset)
 {
+    if (step == 0 && remoteJoin.load())
+    {
+        const auto cfg = currentRemote();
+        if (cfg.enabled && remoteJoin.exchange (false) && cfg.sendTransport)
+        {
+            midiOut.addEvent (juce::MidiMessage::midiStart(), sampleOffset);
+            samplesUntilNextClock = 0.0;        // its first one comes with the step
+        }
+    }
+
     const auto& s = snapshots[liveSnapshot.load()];
     const double samplesPerStep = sampleRate * 60.0 / tempoOf (s) / 4.0;
     const double stepSeconds = samplesPerStep / juce::jmax (1.0, sampleRate);
@@ -336,8 +351,8 @@ void SequencerEngine::fireStep (int step, int sampleOffset)
     {
         // Swing below still goes by `step`: the off-beats belong to the
         // pattern's grid, whatever length a track has.
-        const int own = s.trackLength[t] > 0
-                      ? (int) (sinceStart.load() % s.trackLength[t]) : step;
+        const int own = dtk::Groove::stepFor (s.trackLength[t], s.restart, step,
+                                              sinceStart.load(), s.length);
         const auto& d = s.steps[t][own];
         if (! d.trig) continue;
 
@@ -617,11 +632,8 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
         }
     }
 
-    if (pendingStart.exchange (false) && cfg.enabled && cfg.sendTransport)
-    {
-        midiOut.addEvent (juce::MidiMessage::midiStart(), 0);
-        samplesUntilNextClock = 0.0;
-    }
+    // The start goes out with the first step, see fireStep.
+    if (pendingStart.exchange (false)) remoteJoin.store (true);
     if (pendingStop.exchange (false))
     {
         // A delayed trig that never fired must not survive the stop.
@@ -749,7 +761,7 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
         }
 
         // MIDI clock runs on its own subdivision of the step grid.
-        if (playing.load() && cfg.enabled && cfg.sendClock)
+        if ((playing.load() || cfg.clockWhenStopped) && cfg.enabled && cfg.sendClock)
         {
             double remaining = (double) block;
             double at = (double) offset;
@@ -806,9 +818,6 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
                        collecting ? &stemBuses : nullptr,
                        2 * numAudioTracks);
 
-    if (auto* e = external.load())
-        e->addTo (outputChannelData, numOutputChannels, numSamples, sampleRate, masterGain);
-
     if (cfg.sendMidiTracks) midiOut.addEvents (trackMidi, 0, -1, 0);
 
     if (! midiOut.isEmpty())
@@ -817,6 +826,10 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
         if (sl.isLocked() && sink != nullptr)
             sink->sendBlock (midiOut, sampleRate);
     }
+
+    // After the MIDI, which the emulated Digitakt plays in this same block.
+    if (auto* e = external.load())
+        e->addTo (outputChannelData, numOutputChannels, numSamples, sampleRate, masterGain);
 
     // Last, so the tap sees the master exactly as it leaves here - plugins
     // mixed in, gain applied, nothing left to happen to it.

@@ -22,6 +22,7 @@ namespace
             "Without opening the screen:\n"
             "  digitakt-tui <pattern> --render out.wav [--loop] [--repeat N]\n"
             "  digitakt-tui <pattern> --midi out.mid [--repeat N]\n"
+            "  digitakt-tui --digitakt-os FILE   (for the emulated Digitakt, from elektron.se)\n"
             "  digitakt-tui --version | --help\n";
     }
 }
@@ -38,6 +39,7 @@ int main (int argc, char** argv)
         const auto a = args[i], next = args[i + 1];
         if (a == "--help" || a == "-h") { usage(); return 0; }
         if (a == "--version") { std::cout << DTK_VERSION "\n"; return 0; }
+        if (a == "--digitakt-os" && next.isNotEmpty()) return console::addDigitaktOs (next);
         if (a == "--loop") loop = true;
         else if ((a == "--render" || a == "--midi" || a == "--repeat") && next.isNotEmpty())
         {

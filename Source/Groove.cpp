@@ -6,11 +6,15 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <sstream>
 
 namespace dtk
 {
+
+/** Exactly equal, on purpose: is it still the untouched default? */
+static bool same (double a, double b) { return std::equal_to<double>() (a, b); }
 
 //==============================================================================
 const char* cutGroupName (CutGroup g)
@@ -40,7 +44,7 @@ bool Groove::Track::isDefault() const
 {
     if (swingOverride.has_value()) return false;
     if (length != 0) return false;
-    if (timingShiftMs != 0.0) return false;
+    if (! same (timingShiftMs, 0.0)) return false;
     if (cutGroup != CutGroup::own) return false;
     for (double p : probability)
         if (p < 1.0) return false;
@@ -49,18 +53,29 @@ bool Groove::Track::isDefault() const
 
 bool Groove::isDefault() const
 {
-    if (swing != straightSwing) return false;
+    if (! same (swing, straightSwing)) return false;
+    if (restart != 0 || perTrack) return false;
     for (const auto& t : tracks)
         if (! t.isDefault()) return false;
     return true;
 }
 
 //==============================================================================
-int Groove::stepFor (const Groove& g, int track, int patternStep, int64_t sinceStart)
+int Groove::stepFor (const Groove& g, int track, int patternStep, int64_t sinceStart,
+                     int patternLength)
 {
     if (track < 0 || track >= maxTracks) return patternStep;
-    const int length = g.tracks[(size_t) track].length;
-    return length > 0 ? (int) (sinceStart % length) : patternStep;
+    return stepFor (g.tracks[(size_t) track].length, g.restart, patternStep, sinceStart, patternLength);
+}
+
+int Groove::stepFor (int length, int restart, int patternStep, int64_t sinceStart, int patternLength)
+{
+    if (length <= 0)
+    {
+        if (restart <= 0 || patternLength <= 0) return patternStep;
+        length = patternLength;
+    }
+    return (int) ((restart > 0 ? sinceStart % restart : sinceStart) % length);
 }
 
 int Groove::trackLength (int track, int patternLength) const
@@ -84,8 +99,17 @@ int Groove::passesUntilAligned (int patternLength, int limit) const
     {
         if (t.length <= 0) continue;
         steps = std::lcm (steps, (int64_t) t.length);
+        if (steps / pattern > limit) { steps = 0; break; }
+    }
+    // Starting over cuts that short, unless it comes after whole rounds only.
+    // It has to meet the end of a pass as well.
+    if (restart > 0)
+    {
+        const int64_t again = std::lcm (pattern, (int64_t) restart);
+        if (steps == 0 || again % steps != 0) steps = again;
         if (steps / pattern > limit) return 0;
     }
+    if (steps == 0) return 0;
     return (int) (steps / pattern);
 }
 
@@ -141,7 +165,7 @@ ProbabilityRolls::ProbabilityRolls (const Groove& g, int numTracks, int numSteps
             // By position in time, not by the track's own step: a short track
             // comes round several times and has to be rolled each time.
             const double p = g.tracks[(size_t) t].probabilityAt (
-                Groove::stepFor (g, t, s, firstStep + s));
+                Groove::stepFor (g, t, s, firstStep + s, numSteps));
             // p >= 1 short-circuits, so a pattern with no probability set
             // consumes no randomness and always fires.
             decisions[(size_t) t][(size_t) s] = (p >= 1.0) || (dist (rng) < p);
@@ -188,7 +212,10 @@ std::string Groove::serialise() const
         << "# Editor-only timing and probability. The .syx beside this file is\n"
         << "# untouched by it, and the instrument does not receive these values\n"
         << "# as pattern data - they shape local playback and what Drive sends.\n"
+        << "# Only track lengths and the restart are in the .syx as well.\n"
         << "swing=" << number (clampSwing (swing)) << "\n";
+    if (restart > 0) out << "restart=" << restart << "\n";
+    if (perTrack)    out << "perTrack=1\n";
 
     for (int i = 0; i < maxTracks; ++i)
     {
@@ -203,7 +230,7 @@ std::string Groove::serialise() const
         if (t.length > 0)
             out << prefix << "length=" << t.length << "\n";
 
-        if (t.timingShiftMs != 0.0)
+        if (! same (t.timingShiftMs, 0.0))
             out << prefix << "shiftMs=" << number (clampShift (t.timingShiftMs)) << "\n";
 
         if (t.cutGroup != CutGroup::own)
@@ -260,6 +287,9 @@ bool Groove::parse (const std::string& text, Groove& out)
             out.swing = clampSwing (std::strtod (value.c_str(), nullptr));
             continue;
         }
+
+        if (key == "restart")  { out.restart = std::clamp (std::atoi (value.c_str()), 0, maxRestart); continue; }
+        if (key == "perTrack") { out.perTrack = value == "1"; continue; }
 
         if (key.rfind ("track.", 0) != 0) continue;    // unknown key: ignore
 

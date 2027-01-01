@@ -24,22 +24,22 @@ public:
     struct Listener
     {
         virtual ~Listener() = default;
-        virtual void apiDeviceIdentified (int productId, const juce::String& name) {}
+        virtual void apiDeviceIdentified (int /*productId*/, const juce::String& /*name*/) {}
         /** Build string ("0095") and OS string ("1.52") from the device. */
-        virtual void apiVersionIdentified (const juce::String& build,
-                                           const juce::String& osVersion) {}
-        virtual void apiDriveListed (const juce::String& path,
+        virtual void apiVersionIdentified (const juce::String& /*build*/,
+                                           const juce::String& /*osVersion*/) {}
+        virtual void apiDriveListed (const juce::String& /*path*/,
                                      const std::vector<dtk::api::DirEntry>&) {}
-        virtual void apiUploadProgress (const juce::String& name, double fraction,
-                                        int index, int total) {}
-        virtual void apiUploadFinished (int succeeded, int failed) {}
-        virtual void apiDownloadProgress (const juce::String& name, double fraction,
-                                          int index, int total) {}
+        virtual void apiUploadProgress (const juce::String& /*name*/, double /*fraction*/,
+                                        int /*index*/, int /*total*/) {}
+        virtual void apiUploadFinished (int /*succeeded*/, int /*failed*/) {}
+        virtual void apiDownloadProgress (const juce::String& /*name*/, double /*fraction*/,
+                                          int /*index*/, int /*total*/) {}
         /** One file arrived; the raw +Drive bytes, not yet decoded. */
-        virtual void apiFileDownloaded (const juce::String& path, const dtk::Bytes&) {}
-        virtual void apiDownloadFinished (int succeeded, int failed) {}
-        virtual void apiOperationFailed (const juce::String& what) {}
-        virtual void apiStatus (const juce::String& text) {}
+        virtual void apiFileDownloaded (const juce::String& /*path*/, const dtk::Bytes&) {}
+        virtual void apiDownloadFinished (int /*succeeded*/, int /*failed*/) {}
+        virtual void apiOperationFailed (const juce::String& /*what*/) {}
+        virtual void apiStatus (const juce::String& /*text*/) {}
     };
 
     ApiClient() = default;

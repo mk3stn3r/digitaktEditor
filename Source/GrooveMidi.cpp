@@ -129,7 +129,7 @@ Result renderToMidi (const PatternKit& pk, const Groove& groove,
         // The same per-repetition roll the audio renderer uses, so a file and
         // a render made with one seed describe the same take.
         const uint64_t repSeed = options.seed != 0
-            ? options.seed + (uint64_t) rep * 0x9E3779B9ull : 0;
+            ? options.seed + (uint64_t) rep * (uint64_t) 0x9E3779B9 : 0;
         const ProbabilityRolls rolls (groove, Groove::maxTracks,
                                       Groove::maxSteps, repSeed,
                                       (int64_t) rep * result.patternSteps);
@@ -148,7 +148,8 @@ Result renderToMidi (const PatternKit& pk, const Groove& groove,
                                && step < stepsAvailable; ++step)
             {
                 const int own = Groove::stepFor (groove, t, step,
-                                                  (int64_t) rep * result.patternSteps + step);
+                                                  (int64_t) rep * result.patternSteps + step,
+                                                  result.patternSteps);
                 if (own >= stepsAvailable || ! pk.trigAt (t, own)) continue;
 
                 if (options.resolveProbability && ! rolls.fires (t, step))

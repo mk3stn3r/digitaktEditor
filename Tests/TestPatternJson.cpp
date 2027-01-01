@@ -36,6 +36,8 @@ int main()
 
     Groove g;
     g.swing = 58.5;
+    g.restart = 96;
+    g.perTrack = true;
     g.tracks[0].setProbability (4, 0.35);
     g.tracks[0].cutGroup = CutGroup::group2;
     g.tracks[9].swingOverride = 62.0;

@@ -16,11 +16,11 @@ All four:
 
   ./build.sh all
 
-An emulated Digitakt for when none is connected (Linux and macOS; the file is
-Elektron's operating system, from elektron.se; needs python3.12,
-python3.12-venv and python3-tk):
+The emulated Digitakt is in all of them. It asks for Elektron's operating system,
+a .syx file from elektron.se. Alone:
 
-  ./build.sh emulator Digitakt_OS1.53.syx
+  ./build.sh digiemu-standalone   a program        dist/digiemu
+  ./build.sh digiemu-vst          VST3 instrument  dist/digiemu.vst3
 
 Manual and cheat sheet as PDF (sudo apt install pandoc chromium):
 

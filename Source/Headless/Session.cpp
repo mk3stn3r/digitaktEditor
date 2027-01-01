@@ -1,5 +1,7 @@
 #include "Session.h"
 
+#include "../EmulatorSend.h"
+
 #include "../Log.h"
 #include "../PatternRenderer.h"
 #include "../Recorder.h"
@@ -25,6 +27,7 @@ Session::Session()
 {
     engine.setMidiSink (&sink);
     engine.setExternalAudio (&midi.emulator);
+    EmulatedDigitakt::takeOsFromFolder();
     midi.emulator.onState = [this] { emulatorChanged(); };
     midi.setListener (this);
     requester.setListener (this);
@@ -124,12 +127,15 @@ bool Session::take (std::vector<dtk::ElkDump> fresh, const juce::String& what)
     editor.reset();
     dumps = std::move (fresh);
     active = index;
+    auto& kit = *dumps[(size_t) index].patternKit;
+    const bool each = dtk::takeTrackLengths (kit, grooveState);
     editor = std::make_unique<dtk::PatternEditor> (*dumps[(size_t) index].patternKit);
     history.clear();
     dirty = bankDirty = fromBank = false;
     ++changes;
     refreshEngine();
-    say (what + " loaded.");
+    say (what + " loaded." + (each ? " Its tracks have lengths of their own." : "")
+              + (kit.pattern.hasOtherSpeeds() ? " Its SCALE is not 1x: the Digitakt plays it at another speed." : ""));
     return true;
 }
 
@@ -379,8 +385,14 @@ juce::MemoryBlock Session::serialised (bool json)
         const auto text = asJson();
         return { text.toRawUTF8(), text.getNumBytesAsUTF8() };
     }
-    if (auto* d = dump()) d->refreshContent();
-    const auto bytes = dtk::buildSysExFile (dumps);
+    auto out = dumps;
+    if (active >= 0 && active < (int) out.size())
+    {
+        auto& d = out[(size_t) active];
+        d.refreshContent();
+        d = dtk::withTrackLengths (std::move (d), grooveState);
+    }
+    const auto bytes = dtk::buildSysExFile (out);
     return { bytes.data(), bytes.size() };
 }
 
@@ -575,13 +587,55 @@ void Session::refreshPorts()
     if (const int i = DigitaktMidi::indexOfDigitakt (inputs);  i >= 0) openInput (i);
 }
 
+/** It goes on where it was switched off, which may have been while playing. One
+    that stands still must not get a stop: it would be paused by that, and keep
+    a pattern change for the next start. */
+void Session::stopEmulatorIfAlone()
+{
+    if (emulatorCheck == 0 || juce::Time::getMillisecondCounter() < emulatorCheck) return;
+    emulatorCheck = 0;
+    if (auto* o = midi.rawOutput(); o != nullptr && midi.emulatorOpen() && midi.emulator.playing() && ! engine.isPlaying())
+        o->sendMessageNow (juce::MidiMessage::midiStop());
+}
+
+juce::String Session::switchEmulatorOn()
+{
+    if (midi.emulatorOpen()) return {};
+    refreshPorts();
+    const int i = DigitaktMidi::indexOfEmulator (outputs);
+    if (i < 0)
+        return DigitaktMidi::indexOfDigitakt (outputs) >= 0 ? "A real Digitakt is connected; the emulated one is for when there is none."
+                                                            : "The emulated Digitakt needs the OS file from elektron.se first.";
+    openOutput (i);
+    return midi.emulatorOpen() ? juce::String() : status;
+}
+
 void Session::emulatorChanged()
 {
     using State = EmulatorLink::State;
     const auto state = midi.emulator.state();
     const auto text = midi.emulator.text();
     if (state == State::starting) say ("Starting the emulated Digitakt... " + text);
-    if (state == State::running)  say ("The emulated Digitakt is running: " + text);
+    if (state == State::running)  say ("The emulated Digitakt is running: " + text + ". It follows this transport.");
+    if (state == State::running && ! emulatorRan)       // it plays along at once
+    {
+        if (! emulatorJoined)
+        {
+            emulatorJoined = true;
+            beforeEmulator = engine.remoteConfig();
+            auto c = beforeEmulator;
+            c.enabled = c.sendClock = c.clockWhenStopped = c.sendTransport = c.sendNotes = c.sendMidiTracks = true;
+            engine.setRemoteConfig (c);
+        }
+        engine.rejoinRemote();
+        emulatorCheck = juce::Time::getMillisecondCounter() + 500;
+    }
+    emulatorRan = state == State::running;
+    if ((state == State::off || state == State::failed) && emulatorJoined)
+    {
+        emulatorJoined = false;
+        engine.setRemoteConfig (beforeEmulator);
+    }
     if (state == State::failed)   say ("The emulated Digitakt stopped: " + text, true);
     if (state == State::off)      say ("The emulated Digitakt is off.");
     if (! midi.emulator.active() && midi.emulatorOpen())     // its window was closed
@@ -662,7 +716,7 @@ void Session::dumpsComplete (std::vector<dtk::ElkDump> received)
     grooveState = {};
     const auto count = received.size();
     if (take (std::move (received), "Download"))
-        say ("Downloaded " + juce::String ((int) count) + " message(s).");
+        say ("Downloaded " + juce::String ((int) count) + " message(s). " + status);
 }
 
 void Session::startReceiving()
@@ -703,13 +757,30 @@ bool Session::send (bool secondHalf)
     auto* d = dump();
     if (d == nullptr) return false;
     d->refreshContent();
+    if (midi.emulatorOpen())        // both halves and the samples at once
+    {
+        if (midi.emulator.instrument.taking()) { say ("The emulated Digitakt is still taking the last one."); return true; }
+        auto plan = emulatorSend::plan (dtk::withTrackLengths (*d, grooveState), pool);
+        const auto what = plan.pattern.replaceSection (0, 1, "P") + " " + plan.withSamples();
+        say ("Sending " + plan.pattern + " " + plan.withSamples() + "...");
+        midi.emulator.instrument.take (std::move (plan.samples), std::move (plan.dumps), [this, alive = std::weak_ptr<int> (living), what] (const juce::String& problem)
+        {
+            if (alive.expired()) return;
+            if (problem.isNotEmpty()) say ("Sending failed: " + problem, true);
+            else say (what + (what.startsWith ("Patterns") ? " are" : " is") + " sent. Save the project on the Digitakt to keep it.");
+            ++changes;
+        });
+        return true;
+    }
     juce::String error, via;
     const bool ok = secondHalf
         ? midi.send (dtk::makePatternKitDump (d->patternKit->secondHalfForDevice(),
                                               juce::jmin (127, d->index + 1), d->device), error, &via)
-        : midi.send (*d, error, &via);
+        : midi.send (dtk::withTrackLengths (*d, grooveState), error, &via);
+    const bool lost = grooveState.anyTrackLengths() && ! dtk::canCarryTrackLengths (*d->patternKit);
     say (ok ? (secondHalf ? "Steps 65-128" : "The pattern") + juce::String (" went out via ") + via
-                  + ". Swing, chance and track lengths are not part of it."
+                  + (lost ? ". Swing, chance and track lengths are not part of it."
+                          : ". Swing and chance are not part of it.")
             : "Sending failed: " + error, ! ok);
     return ok;
 }

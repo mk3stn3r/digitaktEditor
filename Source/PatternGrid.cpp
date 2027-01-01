@@ -294,6 +294,12 @@ PatternGrid::Cell PatternGrid::cellAt (juce::Point<int> p) const
     return { track, firstStep() + column };
 }
 
+int PatternGrid::playedStep (int track) const
+{
+    if (groove == nullptr || sinceStart < 0) return playhead;
+    return dtk::Groove::stepFor (*groove, track, playhead, sinceStart, editor->length());
+}
+
 void PatternGrid::repaintPlayhead()
 {
     if (editor == nullptr) return;
@@ -307,9 +313,8 @@ void PatternGrid::repaintPlayhead()
     if (sinceStart < 0) return;
     for (int t = 0; t < editor->numTracks(); ++t)
     {
-        const int length = trackLength (t);
-        if (length == editor->length() || length <= 0) continue;
-        const int at = (int) (sinceStart % length);
+        const int at = playedStep (t);
+        if (at == playhead) continue;
         if (at >= first && at < last)
             repaint (labelWidth + (at - first) * cw - 1, rowY (t), cw + 2, rowHeight);
     }
@@ -428,7 +433,7 @@ void PatternGrid::paint (juce::Graphics& g)
                 // Velocity shows as fill height, so dynamics are visible
                 // without opening the inspector.
                 const float amount = step.velocity.has_value()
-                                   ? juce::jlimit (0.25f, 1.0f, *step.velocity / 127.0f)
+                                   ? juce::jlimit (0.25f, 1.0f, (float) *step.velocity / 127.0f)
                                    : 1.0f;
                 auto filled = cell.toFloat();
                 filled = filled.withTrimmedTop (filled.getHeight() * (1.0f - amount));
@@ -502,7 +507,7 @@ void PatternGrid::paint (juce::Graphics& g)
             g.fillRect (labelWidth + (length - first) * cw - 1, rowY (t) + 2, 2, rowHeight - 4);
         }
 
-        const int at = sinceStart >= 0 ? (int) (sinceStart % length) : -1;
+        const int at = sinceStart >= 0 ? playedStep (t) : -1;
         if (at >= first && at < last)
         {
             g.setColour (pageOrange.withAlpha (0.35f));

@@ -75,7 +75,19 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
                        cmdImportMidi, cmdExportMidi, cmdExportWav, 0, cmdSettings });
                 if (host == nullptr) add ({ 0, cmdQuit });
                 break;
-        case 1: add ({ cmdUndo, cmdRedo, 0, cmdGroove }); break;
+        case 1:
+        {
+            add ({ cmdUndo, cmdRedo, 0, cmdGroove });
+            juce::PopupMenu r;
+            juce::Array<int> choices { 0, 16, 32, 64, 128, 256 };
+            choices.addUsingDefaultSort (groove.restart);
+            for (int i = 0; i < choices.size(); ++i)
+                if (const int n = choices[i]; i == 0 || n != choices[i - 1])
+                    r.addItem (n == 0 ? juce::String ("Never (INF)") : "Every " + juce::String (n) + " Steps",
+                               true, n == groove.restart, [this, n] { setRestart (n); });
+            m.addSubMenu ("Restart All Tracks", r, editor != nullptr);
+            break;
+        }
         case 2:
             for (int i = 0; i < tabs.getNumTabs(); ++i) add ({ cmdTab + i });
             m.addSeparator();
@@ -257,7 +269,7 @@ bool MainComponent::perform (const InvocationInfo& invocation)
         case cmdReceive:    toggleReceive(); return true;
         case cmdSend:       sendToDevice(); return true;
         case cmdProbe:      showProbe(); return true;
-        case cmdEmulator:   toggleEmulator(); return true;
+        case cmdEmulator:   openEmulator(); return true;
         case cmdEmulatorSetup: setUpEmulator(); return true;
 
         case cmdMinimise:   if (window != nullptr) window->setMinimised (true); return true;

@@ -141,7 +141,7 @@ void HttpServer::serve (juce::StreamingSocket& s)
         << "Cache-Control: no-store\r\n"
         << "X-Content-Type-Options: nosniff\r\n"
         << "X-Frame-Options: DENY\r\n"
-        << "Content-Security-Policy: default-src 'self' 'unsafe-inline'; img-src data:; frame-ancestors 'none'\r\n"
+        << "Content-Security-Policy: default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'\r\n"
         << "Connection: close\r\n";
     if (response.fileName.isNotEmpty())
         out << "Content-Disposition: attachment; filename=\""

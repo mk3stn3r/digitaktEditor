@@ -120,6 +120,9 @@ public:
     {
         bool enabled { false };
         bool sendClock { true };        // 24 ppqn
+        /** The clock also runs while nothing plays, so the other side has the
+            tempo before it is started. */
+        bool clockWhenStopped { false };
         bool sendTransport { true };    // start / stop
         bool sendNotes { true };        // trigs on the per-track channels
         /** M1-M8 as notes on channels 9-16, for external instruments. Works
@@ -131,6 +134,9 @@ public:
     void setMidiSink (MidiSink*);
     void setRemoteConfig (RemoteConfig);
     RemoteConfig remoteConfig() const;
+    /** For an instrument that came while this plays, or has been restarted:
+        it gets its start with the next first step. */
+    void rejoinRemote() noexcept { remoteJoin.store (true); }
 
     /** Turn the sample voices off to hear only the instrument. */
     void setLocalAudioEnabled (bool b) noexcept { localAudio.store (b); }
@@ -237,6 +243,7 @@ private:
         double trackSwing[numTracks] {};
         double trackShiftMs[numTracks] {};
         int    trackLength[numTracks] {};    // 0 = the pattern's
+        int    restart { 0 };                // all tracks from the top; 0 = never
         int    trackSlot[numAudioTracks] {};  // the track's own sample
         dtk::CutGroup cutGroup[numTracks] {};
     };
@@ -349,6 +356,7 @@ private:
     std::atomic<int>  externalBase { 9 };
     std::atomic<int>  externalRouted[numMidiTracks] {};
     std::atomic<bool> pendingStart { false };
+    std::atomic<bool> remoteJoin { false };     // a start is owed
     std::atomic<bool> pendingStop { false };
 
     // following a DAW

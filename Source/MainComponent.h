@@ -18,6 +18,7 @@
 #include "DumpRequester.h"
 #include "ArrangePanel.h"
 #include "Groove.h"
+#include "TrackLengths.h"
 #include "GrooveMidi.h"
 #include "PatternChain.h"
 #include "PatternRenderer.h"
@@ -184,6 +185,7 @@ private:
     void remoteConfigChanged (SequencerEngine::RemoteConfig) override;
     void autoSendChanged (bool) override;
     void sendProgramChange (int patternSlot) override;
+    void followSlot (int index);
     void sendControlChange (int channel, int cc, int value) override;
     void localAudioChanged (bool) override;
     void refreshEngine();
@@ -198,10 +200,13 @@ private:
     void refreshMidiPorts();
     void openOutputPort (int index);
     void openInputPort (int index);
-    void toggleEmulator();
+    void openEmulator();
+    void setRestart (int steps);
     void emulatorChanged();
     void setUpEmulator();
-    void addEmulatorFirmware (const juce::File&, bool untested);
+    void setUpEmulator (const juce::File& os);
+    void offerEmulatorOs (const juce::File& os);
+    void showEmulator();
     void refreshAudioOutputName();
 
     /** Everything an undo step has to put back. The pattern travels as its
@@ -229,6 +234,7 @@ private:
     juce::String saveStepsSidecar (const juce::File&) const;
 
     void sendFirstHalf();
+    void sendToEmulator();
     void offerSecondHalf();
     void layoutGrid();
 
@@ -344,6 +350,14 @@ private:
     };
     OutputSink midiSink;
     EmulatorSetup emulatorSetup;
+    bool emulatorRan = false;
+    juce::uint32 emulatorCheck = 0;
+    void stopEmulatorIfAlone();
+    int followedSlot = -1;
+    /** Where a Digitakt listens for program changes: PROGRAM CH IN is its auto
+        channel unless that was changed, and that is 14. */
+    static constexpr int programChannel = 14;
+    std::unique_ptr<juce::DocumentWindow> emulatorWindow;
 
     // Set while the rawmidi probe is running on a worker thread.
     std::atomic<bool> rawProbeRunning { false };
@@ -408,7 +422,7 @@ private:
     PoolPanel poolPanel { pool, engine };
     RemotePanel remotePanel;
     ArrangePanel arrangePanel { chain, phraseSection, pool };
-    RecordController recorder { pool };
+    RecordController recorder;
     RecordPanel recordPanel { recorder, pool };
     FirmwarePanel firmwarePanel;
     InstrumentsPanel instrumentsPanel { rack };
