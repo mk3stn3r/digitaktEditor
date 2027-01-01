@@ -4,3 +4,9 @@ dist/
 .deps/
 samples/
 firmware/
+samples/*/*/*/*/*
+samples/*/*/*/*
+samples/*/*/*
+samples/*/*
+samples/*
+
