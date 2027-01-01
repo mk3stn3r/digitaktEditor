@@ -23,6 +23,7 @@
 #include "../Groove.h"
 #include "../GrooveMidi.h"
 #include "../LinkSync.h"
+#include "../LiveRecorder.h"
 #include "../PatternJson.h"
 #include "../PluginRack.h"
 #include "../SamplePool.h"
@@ -89,6 +90,7 @@ public:
     SamplePool pool;
     PluginRack rack;
     SequencerEngine engine { pool, rack };
+    LiveRecorder live { engine };
     LinkSync link;                      // before the devices: their thread asks it
     juce::AudioDeviceManager devices;
     SoundSettings sound;
@@ -102,6 +104,14 @@ public:
     juce::String setAudio (const juce::String& output, double rate, int buffer);
     void saveSettings();
     void togglePlay();
+    void play();
+    void stop();
+    /** Record or overdub; the same again ends it and the pattern plays on. */
+    void record (LiveRecorder::Mode);
+    /** Plays T1-T8. */
+    void pad (int track);
+    /** What a MIDI keyboard plays. */
+    std::atomic<int> selectedTrack { 0 };
     void setLink (bool on);
     void setLinkStartStop (bool on);
     /** The Link session's tempo while Link is on, else the pattern's. */
@@ -119,7 +129,7 @@ public:
     void openInput (int index);
     void emulatorChanged();
     /** To be called regularly. */
-    void stopEmulatorIfAlone();
+    void regular();
     /** Its front, for whoever shows one. */
     EmulatedDigitakt& emulated() noexcept { return midi.emulator.instrument; }
     bool emulatorOn() const noexcept { return midi.emulatorOpen(); }
@@ -167,6 +177,9 @@ private:
     };
 
     static bool unsaved (bool syx, bool json, size_t count) { return syx && (json || count > 1); }
+    void stopEmulatorIfAlone();
+    void liveMidiReceived (const juce::MidiMessage& m) override
+        { LiveRecorder::route (engine, m, midi.inputIsDigitakt(), selectedTrack.load()); }
     Snapshot capture();
     void apply (const Snapshot&);
     bool take (std::vector<dtk::ElkDump>, const juce::String& what);

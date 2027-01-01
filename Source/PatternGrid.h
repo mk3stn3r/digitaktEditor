@@ -26,6 +26,10 @@ public:
             undo. Coalescing turns a drag into a single step. */
         virtual void aboutToEdit() {}
         virtual void patternEdited() = 0;
+        /** Keys 1-8 play T1-T8. */
+        virtual void padPlayed (int) {}
+        /** Keys r and o. */
+        virtual void recordKey (bool) {}
     };
 
     static constexpr int stepsPerPage = 32;     // two bars
@@ -105,6 +109,7 @@ public:
     void mouseExit (const juce::MouseEvent&) override { hoverSlot (-1); }
     juce::String getTooltip() override;
     bool keyPressed (const juce::KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
 
     /** Height needed to show every track without scrolling. */
     int idealHeight() const
@@ -173,6 +178,7 @@ private:
     dtk::Groove* groove = nullptr;
     const SamplePool* pool = nullptr;
     int hovered = -1;           // the track whose slot number the mouse is on
+    struct Pad { bool down = false; juce::uint32 upSince = 0; } pads[8];
     bool dragValue = true;
     bool painting = false;      // a drag that began on a step
 

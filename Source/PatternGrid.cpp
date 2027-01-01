@@ -609,6 +609,14 @@ void PatternGrid::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
+bool PatternGrid::keyStateChanged (bool)
+{
+    for (int i = 0; i < 8; ++i)
+        if (pads[i].down && pads[i].upSince == 0 && ! juce::KeyPress::isKeyCurrentlyDown ('1' + i))
+            pads[i].upSince = juce::jmax ((juce::uint32) 1, juce::Time::getMillisecondCounter());
+    return false;
+}
+
 bool PatternGrid::keyPressed (const juce::KeyPress& key)
 {
     if (editor == nullptr) return false;
@@ -621,6 +629,22 @@ bool PatternGrid::keyPressed (const juce::KeyPress& key)
     if (key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown()
         || key.getModifiers().isAltDown())
         return false;
+
+    if (const int pad = code - '1'; pad >= 0 && pad < 8 && ! key.getModifiers().isShiftDown())
+    {
+        // A key that is held comes again and again, on X11 even as if it had
+        // been let go in between. Nobody does that in 25 ms.
+        auto& p = pads[pad];
+        const bool held = p.down && (p.upSince == 0 || juce::Time::getMillisecondCounter() - p.upSince < 25);
+        p = { true, 0 };
+        if (! held && listener != nullptr) listener->padPlayed (pad);
+        return true;
+    }
+    if (const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter()); c == 'r' || c == 'o')
+    {
+        if (listener != nullptr) listener->recordKey (c == 'o');
+        return true;
+    }
 
     // Only keys that really change something open an undo step.
     const bool edits = code == juce::KeyPress::spaceKey

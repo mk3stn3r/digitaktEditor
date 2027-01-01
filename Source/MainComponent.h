@@ -26,6 +26,7 @@
 #include "UndoHistory.h"
 #include "InstrumentsPanel.h"
 #include "LinkSync.h"
+#include "LiveRecorder.h"
 #include "PluginRack.h"
 #include "PoolPanel.h"
 #include "FirmwarePanel.h"
@@ -115,6 +116,10 @@ public:
     /** One line saying what the groove becomes on the instrument's own grid. */
     juce::String microTimingSummary() const;
     void togglePlay();
+    void playPressed();
+    void stopPressed();
+    /** Record or overdub; the same again ends it and the pattern plays on. */
+    void recordPressed (LiveRecorder::Mode);
     void showSettings();
 
     /** Loads a .syx given on the command line. Returns false on failure. */
@@ -136,6 +141,8 @@ private:
     void selectionChanged (int track, int step) override;
     void aboutToEdit() override;
     void patternEdited() override;
+    void padPlayed (int track) override;
+    void recordKey (bool overdub) override { recordPressed (overdub ? LiveRecorder::Mode::overdub : LiveRecorder::Mode::record); }
 
     void assignSampleToSlot (const dtk::api::DirEntry&, int slot) override;
     void statusMessage (const juce::String&, bool isError) override;
@@ -309,6 +316,8 @@ private:
     SamplePool pool;
     PluginRack rack;
     SequencerEngine engine { pool, rack };
+    LiveRecorder live { engine };
+    std::atomic<int> selectedTrack { 0 };   // what a MIDI keyboard plays
     LinkSync link;                  // before the devices: their thread asks it
     juce::AudioDeviceManager audioDevices;
     SoundSettings sound;

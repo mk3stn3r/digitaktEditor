@@ -166,6 +166,27 @@ public:
     /** Test hook: how many external messages have been routed to a slot. */
     int externalMessagesRouted (int slot) const;
 
+    //== played by hand =======================================================
+    /** A note played while the pattern ran, and the step it belongs to. */
+    struct PlayedNote
+    {
+        int     track { 0 }, note { 60 };
+        int     velocity { 0 };         // 0: the key was let go. A note of -1: the track's own
+        int64_t at { 0 };               // steps since the start, as stepsSinceStart()
+        int     step { 0 };             // the same in the pattern
+        double  when { 0.0 };           // exactly, in steps since the start
+        bool    fromDigitakt { false };
+    };
+
+    /** From any thread: plays a track, 0-15, now. Without `sound` it is only
+        caught: whoever sent it has played it already. `ms` is when it was
+        played, on the clock of Time::getMillisecondCounterHiRes. */
+    void playLive (int track, int note, int velocity, double ms, bool sound = true, bool fromDigitakt = false);
+
+    /** While on, what is played by hand or from the DAW can be taken. */
+    void setCatching (bool) noexcept;
+    bool takePlayed (PlayedNote&);
+
     //== running inside a DAW =================================================
     /** Sets the engine up without an audio device. */
     void prepare (double sampleRate, int blockSize);
@@ -280,6 +301,8 @@ private:
     }
     void locate (double songSteps, double samplesPerStep);
     void playFromHost (const juce::MidiMessage&, int offset);
+    void playLiveNotes (double samplesPerStep);
+    void catchNote (int track, int note, int velocity, double samplesAgo, bool fromDigitakt);
 
     void buildSnapshot (const dtk::PatternKit&, const dtk::Groove&);
     void advanceStep (int sampleOffset);
@@ -294,7 +317,7 @@ private:
                            int offset);
     void emitPluginNoteOff (int midiTrack, int offset);
     void fireStep (int step, int sampleOffset);
-    void emitNoteOn (int track, const StepData&, double samplesPerStep, int offset);
+    void emitNoteOn (int track, const StepData&, double samplesPerStep, int offset, bool byHand = false);
     void emitNoteOff (int track, int offset);
     void allNotesOff (int offset);
     RemoteConfig currentRemote() const;
@@ -368,6 +391,17 @@ private:
     double expectedQuarter { 0.0 };
     const juce::MidiBuffer* hostMidi { nullptr };
     juce::MidiBuffer trackMidi;
+
+    // played by hand: in from any thread, out to the message thread
+    struct LiveNote { int track, note, velocity; double ms; bool sound, fromDigitakt; };
+    static constexpr int maxLive = 64, maxPlayed = 256;
+    LiveNote liveIn[maxLive] {};
+    int numLive { 0 };
+    juce::SpinLock liveLock;
+    std::atomic<bool> catching { false };
+    std::atomic<double> outputDelay { 0.0 };      // seconds until it is heard
+    juce::AbstractFifo playedFifo { maxPlayed };
+    PlayedNote played[maxPlayed];
 
     std::atomic<int>   auditionSlot { -1 };
     std::atomic<int>   auditionNote { 60 };

@@ -230,6 +230,7 @@ void MainComponent::restoreState (const void* data, size_t size)
                        e.fromFirstOccurrenceOf ("x", false, false).getIntValue());
     chain.enabled = chainTree["on"];
 
+    live.end();
     editor.reset();
     grid.setEditor (nullptr);
     dumps.clear();

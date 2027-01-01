@@ -45,6 +45,9 @@ Click into the grid first. These act on the selected step.
 | Key | What it does |
 |---|---|
 | `F5` | Play / stop |
+| `1` … `8` | Play T1–T8 |
+| `r` | Record notes: a track you play starts over |
+| `o` | Overdub: notes are added |
 | `Ctrl+L` | Loop on / off |
 | `Ctrl+K` | Ableton Link on / off |
 | `Ctrl+D` | Download from the Digitakt / stop |

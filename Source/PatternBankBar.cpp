@@ -71,8 +71,19 @@ PatternBankBar::PatternBankBar()
     addAndMakeVisible (saveButton);
     addAndMakeVisible (info);
 
+    play   .setTooltip ("Play (F5). While recording: play on without recording");
+    stop   .setTooltip ("Stop (F5)");
+    record .setTooltip ("Record (R): play T1-T8 with the keys 1-8 or over MIDI. A track you play starts over empty");
+    overdub.setTooltip ("Overdub (O): what you play is added to what is there");
+    play   .onClick = [this] { if (onPlay)    onPlay(); };
+    stop   .onClick = [this] { if (onStop)    onStop(); };
+    record .onClick = [this] { if (onRecord)  onRecord(); };
+    overdub.onClick = [this] { if (onOverdub) onOverdub(); };
+    for (auto* b : { &play, &stop, &record, &overdub }) addAndMakeVisible (b);
+
     // The grid keeps the keyboard, so its shortcuts go on working.
-    for (auto* c : { (juce::Component*) &leds, (juce::Component*) &saveButton })
+    for (auto* c : { (juce::Component*) &leds, (juce::Component*) &saveButton, (juce::Component*) &play,
+                     (juce::Component*) &stop, (juce::Component*) &record, (juce::Component*) &overdub })
     {
         c->setWantsKeyboardFocus (false);
         c->setMouseClickGrabsKeyboardFocus (false);
@@ -94,13 +105,57 @@ void PatternBankBar::show (int number, bool stored, bool unsaved,
     info.setText (description, juce::dontSendNotification);
 }
 
+void PatternBankBar::showTransport (bool playing, bool recording, bool overdubbing)
+{
+    auto light = [] (TransportButton& b, bool on) { if (std::exchange (b.lit, on) != on) b.repaint(); };
+    light (play, playing);
+    light (record, recording);
+    light (overdub, overdubbing);
+}
+
+void PatternBankBar::TransportButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const juce::Colour red { 0xffe0483e }, green { 0xff6fbf73 }, grey { 0xffc8ced6 };
+    const bool records = kind == Kind::record || kind == Kind::overdub;
+    const auto colour = records ? red : kind == Kind::play ? green : grey;
+
+    const auto box = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (lit ? colour : juce::Colour (0xff22262e).brighter (down ? 0.25f : over ? 0.12f : 0.0f));
+    g.fillRoundedRectangle (box, 3.0f);
+    g.setColour (lit ? colour : juce::Colour (0xff4a525c));
+    g.drawRoundedRectangle (box, 3.0f, 1.0f);
+
+    g.setColour (lit ? juce::Colour (0xff14161a) : colour);
+    const auto c = box.getCentre();
+    if (kind == Kind::play)
+    {
+        juce::Path p;
+        p.addTriangle (c.x - 4.0f, c.y - 5.5f, c.x - 4.0f, c.y + 5.5f, c.x + 6.0f, c.y);
+        g.fillPath (p);
+    }
+    else if (kind == Kind::stop)   g.fillRect (juce::Rectangle<float> (9.0f, 9.0f).withCentre (c));
+    else if (kind == Kind::record) g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre (c));
+    else
+    {
+        g.drawEllipse (juce::Rectangle<float> (13.0f, 13.0f).withCentre (c), 1.6f);
+        g.fillRect (juce::Rectangle<float> (7.0f, 1.8f).withCentre (c));
+        g.fillRect (juce::Rectangle<float> (1.8f, 7.0f).withCentre (c));
+    }
+}
+
 void PatternBankBar::resized()
 {
     auto r = getLocalBounds().withTrimmedLeft (4).withSizeKeepingCentre (getWidth() - 4, digitSize);
     leds.setBounds (r.removeFromLeft (2 * digitSize));
     r.removeFromLeft (8);
     saveButton.setBounds (r.removeFromLeft (84).reduced (0, 3));
-    r.removeFromLeft (8);
+    r.removeFromLeft (14);
+    for (auto* b : { &play, &stop, &record, &overdub })
+    {
+        b->setBounds (r.removeFromLeft (30).reduced (0, 3));
+        r.removeFromLeft (4);
+    }
+    r.removeFromLeft (6);
     info.setBounds (r);
 }
 

@@ -40,8 +40,8 @@ You do not need a Digitakt for this. The editor plays through your computer.
 3. The small number beside each track name is the slot that track plays. In a
    new pattern this is slot 1 on every track. Click the number and choose
    another sample.
-4. Press `F5` to play and `F5` again to stop. You can go on editing while it
-   plays.
+4. Press **Play** (▶) above the grid, or `F5`, and **Stop** (■) or `F5` again to
+   end. You can go on editing while it plays.
 5. Click **Save 01**.
 
 If you hear nothing, open **File > Settings...** and check the output device.
@@ -60,16 +60,17 @@ except in the terminal version.
 | 3 | Digitakt port | MIDI output and input. A connected Digitakt is picked automatically |
 | 4 | Tabs | `Ctrl+1` to `Ctrl+8` |
 | 5 | Pattern number | Which of the 99 patterns you are working on, and its Save button |
-| 6 | Track names | Click one to select the track without changing a step |
-| 7 | Step grid | Eight sample tracks (T1–T8) and eight MIDI tracks (M1–M8) |
-| 8 | Page buttons | Which 32 steps are shown |
-| 9 | Step line | All values of the selected step |
-| 10 | Status line | What just happened. Problems appear in red |
+| 6 | Play, Stop, Record, Overdub | See [Playing notes in](#playing-notes-in) for the last two |
+| 7 | Track names | Click one to select the track without changing a step |
+| 8 | Step grid | Eight sample tracks (T1–T8) and eight MIDI tracks (M1–M8) |
+| 9 | Page buttons | Which 32 steps are shown |
+| 10 | Step line | All values of the selected step |
+| 11 | Status line | What just happened. Problems appear in red |
 
 ![The File and Tools menus](images/menus.png)
 
-Play, Download, Receive and "Play into the device" have no separate stop
-button. While one runs, its menu entry becomes the one that stops it. A star in
+In the menus, Play, Download, Receive and "Play into the device" have no separate
+entry for stopping. While one runs, its menu entry becomes the one that stops it. A star in
 the window title means there are changes that are not in the `.syx` file.
 
 ## 3. Entering a pattern
@@ -113,6 +114,37 @@ How to read a step:
 
 Every change can be undone with `Ctrl+Z` and brought back with `Ctrl+Y`, up to
 100 steps back. A drag counts as one change.
+
+### Playing notes in
+
+The red buttons above the grid record what you play, into the steps:
+
+| Button | Key | What it does |
+|---|---|---|
+| **Record** (filled circle) | `R` | A track you play starts over empty. Tracks you do not play stay as they are |
+| **Overdub** (circle with a plus) | `O` | What you play is added to what is there |
+
+Both start the pattern if it is not playing. Press the button again, or **Play**, to
+end the recording while the pattern goes on, or **Stop** to end both. Each round of
+the pattern adds to the one before. One `Ctrl+Z` takes back the whole take.
+
+You can play with:
+
+- **Your keyboard**: `1` to `8` are T1 to T8. They also sound while nothing is
+  recorded.
+- **A MIDI keyboard**: choose it as input at the top. It plays the selected
+  track, M1–M8 included, with its pitch and velocity.
+- **The Digitakt's keys**: on the Digitakt, set `SETTINGS > MIDI CONFIG > PORT
+  CONFIG > TRIG KEY DST` to INT+EXT once. To get the pitch in keyboard mode as
+  well, set OUTPUT CH there to TRK CH.
+
+Every note goes to the nearest step. A track's swing and the delay of your sound
+card are allowed for. Each step holds one note, so of a chord the last one stays. Notes on
+M1–M8 also get their length; samples on T1–T8 ring out.
+
+While a chain plays (**Arrange** tab), you cannot record. There is no metronome:
+for an empty pattern, put a few steps in first as a guide. The **Record** tab is
+something else: it records sound.
 
 To bring in a part from a DAW, use **File > Import MIDI...**. MIDI channel 1
 goes to T1, channel 2 to T2 and so on. The status line reports notes that did
@@ -593,6 +625,7 @@ The keys are the same as in the window, plus a few that replace the mouse:
 |---|---|
 | `<` `>` | The track's own length |
 | `#` | Pattern length |
+| `1` to `8`, `r`, `o` | Play T1–T8, record, overdub |
 | `+` `-` | Tempo |
 | `[` `]` | Pattern number |
 | `PgUp` `PgDn` | Page |
@@ -672,6 +705,8 @@ new plugins, and put it on an instrument track.
 - **Playing it over MIDI**: channels 1 to 8 play the samples of T1 to T8, where
   note 60 is the original pitch. Channels 9 to 16 play the instruments on M1 to
   M8.
+- **Recording**: with **Record** or **Overdub** on, those notes go into the
+  steps.
 - **MIDI out**: the notes of M1 to M8 leave on channels 9 to 16, for other
   instruments in the DAW.
 - **Everything is saved with the project**: patterns, samples, shaping,

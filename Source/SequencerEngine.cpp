@@ -174,10 +174,11 @@ SequencerEngine::RemoteConfig SequencerEngine::currentRemote() const
 }
 
 void SequencerEngine::emitNoteOn (int track, const StepData& d,
-                                  double samplesPerStep, int offset)
+                                  double samplesPerStep, int offset, bool byHand)
 {
     const auto cfg = currentRemote();
-    if (! cfg.enabled || ! cfg.sendNotes) return;
+    // What is played by hand is in no pattern over there, so it always goes.
+    if (! cfg.enabled || ! (cfg.sendNotes || byHand)) return;
 
     const int channel = cfg.firstTrackChannel + track;
     if (channel > 16) return;              // track would fall off the end
@@ -257,6 +258,7 @@ void SequencerEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     newAudioThread.store (true);
     prepare (device != nullptr ? device->getCurrentSampleRate() : 48000.0,
              device != nullptr ? device->getCurrentBufferSizeSamples() : 0);
+    outputDelay.store (device != nullptr ? device->getOutputLatencyInSamples() / sampleRate : 0.0);
     if (clock != nullptr)
         clock->clockAboutToStart (sampleRate, device != nullptr
             ? device->getOutputLatencyInSamples() / sampleRate : 0.0);
@@ -532,6 +534,8 @@ void SequencerEngine::locate (double songSteps, double samplesPerStep)
 void SequencerEngine::playFromHost (const juce::MidiMessage& m, int offset)
 {
     const int channel = m.getChannel();
+    if (channel >= 1 && m.isNoteOnOrOff())
+        catchNote (channel - 1, m.getNoteNumber(), m.isNoteOn() ? m.getVelocity() : 0, 0.0, false);
     if (channel > numAudioTracks)
     {
         rack.addMessage (channel - numAudioTracks - 1, m, offset);
@@ -544,6 +548,114 @@ void SequencerEngine::playFromHost (const juce::MidiMessage& m, int offset)
     applyCutGroup (track);
     if (auto audio = pool.audioForSlot (s.trackSlot[track]))
         startVoice (voices[track], audio, m.getNoteNumber(), m.getFloatVelocity(), -1.0);
+}
+
+//== played by hand ============================================================
+void SequencerEngine::playLive (int track, int note, int velocity, double ms, bool sound, bool fromDigitakt)
+{
+    if (track < 0 || track >= numTracks) return;
+    const juce::SpinLock::ScopedLockType sl (liveLock);
+    if (numLive < maxLive)
+        liveIn[numLive++] = { track, juce::jlimit (-1, 127, note), juce::jlimit (0, 127, velocity), ms, sound, fromDigitakt };
+}
+
+void SequencerEngine::setCatching (bool on) noexcept
+{
+    catching.store (on);
+    PlayedNote old;
+    if (on) while (takePlayed (old)) {}
+}
+
+bool SequencerEngine::takePlayed (PlayedNote& n)
+{
+    const auto r = playedFifo.read (1);
+    if (r.blockSize1 == 0) return false;
+    n = played[r.startIndex1];
+    return true;
+}
+
+/** Audio thread, as a block begins. */
+void SequencerEngine::playLiveNotes (double samplesPerStep)
+{
+    LiveNote now[maxLive];
+    int n = 0;
+    {
+        const juce::SpinLock::ScopedTryLockType sl (liveLock);
+        if (! sl.isLocked()) return;                    // with the next block then
+        n = std::exchange (numLive, 0);
+        std::copy (liveIn, liveIn + n, now);
+    }
+    if (n == 0) return;
+
+    const auto& s = snapshots[liveSnapshot.load()];
+    const double ms = juce::Time::getMillisecondCounterHiRes();
+    for (int i = 0; i < n; ++i)
+    {
+        const auto& l = now[i];
+        // One plays along with what one hears, which left here a while ago.
+        const double ago = juce::jlimit (0.0, 1.0, (ms - l.ms) * 0.001) + outputDelay.load();
+        catchNote (l.track, l.note, l.velocity, ago * sampleRate, l.fromDigitakt);
+        if (! l.sound) continue;
+
+        if (l.track >= numAudioTracks)
+        {
+            const auto velocity = (juce::uint8) l.velocity;
+            rack.addMessage (l.track - numAudioTracks, l.velocity > 0 ? juce::MidiMessage::noteOn (1, l.note, velocity)
+                                                                      : juce::MidiMessage::noteOff (1, l.note), 0);
+        }
+        else if (l.velocity > 0)
+        {
+            StepData d;
+            d.note = l.note;
+            d.velocity = l.velocity;
+            emitNoteOn (l.track, d, samplesPerStep, 0, true);
+            applyCutGroup (l.track);
+            if (! localAudio.load()) continue;
+            if (auto audio = pool.audioForSlot (s.trackSlot[l.track]))
+                startVoice (voices[l.track], audio, l.note, (float) l.velocity / 127.0f, -1.0);
+        }
+    }
+}
+
+/** Finds the step a note was meant for: the one that sounds nearest to it,
+    with the track's swing and shift. */
+void SequencerEngine::catchNote (int track, int note, int velocity, double samplesAgo, bool fromDigitakt)
+{
+    if (! catching.load() || ! playing.load() || track < 0 || track >= numTracks) return;
+
+    const auto& s = snapshots[liveSnapshot.load()];
+    const double samplesPerStep = sampleRate * 60.0 / tempoOf (s) / 4.0;
+    const double stepSeconds = samplesPerStep / sampleRate;
+    const auto since = sinceStart.load();
+    const int index = stepIndex.load();
+
+    PlayedNote p;
+    p.track = track;
+    p.note = note;
+    p.velocity = velocity;
+    p.fromDigitakt = fromDigitakt;
+    p.when = (double) since - samplesAgo / samplesPerStep
+           + (samplesUntilNextStep > 0.0 ? 1.0 - samplesUntilNextStep / samplesPerStep : 0.0);
+
+    auto inPattern = [&] (int64_t at)
+    {
+        const auto i = ((int64_t) index + at - since) % s.length;
+        return (int) (i < 0 ? i + s.length : i);
+    };
+    p.step = inPattern (0);                 // just before the start means step 1
+    double nearest = 1.0e9;
+    const auto here = (int64_t) std::floor (p.when);
+    for (auto at = juce::jmax ((int64_t) 0, here - 1); at <= here + 1; ++at)
+    {
+        if (! looping.load() && at >= s.length) break;
+        const int step = inPattern (at);
+        const double off = std::abs ((double) at - p.when + dtk::Groove::delayFor (
+                               s.trackSwing[track], s.trackShiftMs[track], step, stepSeconds) / stepSeconds);
+        if (off < nearest) { nearest = off; p.at = at; p.step = step; }
+    }
+
+    const auto w = playedFifo.write (1);
+    if (w.blockSize1 > 0) played[w.startIndex1] = p;
 }
 
 void SequencerEngine::setAudioTap (AudioTap* t)
@@ -642,6 +754,8 @@ void SequencerEngine::audioDeviceIOCallbackWithContext (
         if (cfg.enabled && cfg.sendTransport)
             midiOut.addEvent (juce::MidiMessage::midiStop(), 0);
     }
+
+    playLiveNotes (samplesPerStep);
 
     const float masterGain = gain.load();
     int offset = 0;

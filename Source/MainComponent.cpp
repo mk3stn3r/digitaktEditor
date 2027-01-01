@@ -75,6 +75,14 @@ MainComponent::MainComponent (Host* h) : host (h)
     gridPage.addAndMakeVisible (bankBar);
     bankBar.onSelect = [this] (int n) { selectBankPattern (n); };
     bankBar.onSave   = [this] { saveBankPattern(); };
+    bankBar.onPlay   = [this] { playPressed(); };
+    bankBar.onStop   = [this] { stopPressed(); };
+    bankBar.onRecord  = [this] { recordPressed (LiveRecorder::Mode::record); };
+    bankBar.onOverdub = [this] { recordPressed (LiveRecorder::Mode::overdub); };
+    live.pattern     = [this] { return editor.get(); };
+    live.groove      = [this]() -> dtk::Groove& { return groove; };
+    live.aboutToEdit = [this] { history.breakCoalescing(); registerUndoSnapshot(); };
+    live.edited      = [this] { patternEdited(); grid.repaint(); };
     gridPage.addAndMakeVisible (gridViewport);
     gridPage.onResize = [this] { layoutGrid(); };
     grid.setListener (this);
@@ -421,6 +429,7 @@ void MainComponent::undo()
     if (auto previous = history.undo (captureSnapshot()))
     {
         applySnapshot (*previous);
+        live.newUndoStep();
         setStatus ("Undo.");
     }
 }
@@ -431,6 +440,7 @@ void MainComponent::redo()
     if (auto next = history.redo (captureSnapshot()))
     {
         applySnapshot (*next);
+        live.newUndoStep();
         setStatus ("Redo.");
     }
 }
@@ -477,12 +487,14 @@ void MainComponent::loadDumps (std::vector<dtk::ElkDump> newDumps,
         return;
     }
 
+    live.end();                         // what it still has belongs to the old one
     dumps = std::move (newDumps);
     activeDumpIndex = index;
     auto& kit = *dumps[(size_t) index].patternKit;
     const bool each = dtk::takeTrackLengths (kit, groove);
     editor = std::make_unique<dtk::PatternEditor> (*dumps[(size_t) index].patternKit);
     grid.setEditor (editor.get());
+    selectedTrack.store (0);
     dirty = bankDirty = bankMatchesFile = false;
 
     // An undo across a document boundary would be nonsense.
@@ -920,6 +932,9 @@ void MainComponent::timerCallback()
     updateLengthField();
     updateTempoField();
     updateWindowTitle();
+    live.service();
+    bankBar.showTransport (engine.isPlaying(), live.mode() == LiveRecorder::Mode::record,
+                           live.mode() == LiveRecorder::Mode::overdub);
     stopEmulatorIfAlone();
 
     // Link can start the pattern from elsewhere.
@@ -956,7 +971,7 @@ void MainComponent::timerCallback()
 }
 
 //==============================================================================
-void MainComponent::selectionChanged (int, int) { refreshInspector(); }
+void MainComponent::selectionChanged (int track, int) { selectedTrack.store (track); refreshInspector(); }
 
 void MainComponent::patternEdited()
 {
@@ -1165,6 +1180,7 @@ void MainComponent::liveMidiReceived (const juce::MidiMessage& m)
     // Called on the MIDI thread: hand straight to the engine's collector,
     // which is built for exactly this hand-off.
     engine.handleExternalMidi (m);
+    LiveRecorder::route (engine, m, midi.inputIsDigitakt(), selectedTrack.load());
 }
 
 //==============================================================================
@@ -1282,6 +1298,46 @@ void MainComponent::togglePlay()
 
     engine.start();
     showingPlayhead = true;
+}
+
+void MainComponent::playPressed()
+{
+    if (live.mode() != LiveRecorder::Mode::off)
+    {
+        live.end();
+        setStatus (LiveRecorder::describe (LiveRecorder::Mode::off));
+    }
+    if (! engine.isPlaying()) togglePlay();
+}
+
+void MainComponent::stopPressed()
+{
+    if (engine.isPlaying()) togglePlay();
+    else if (link.enabled()) link.requestPlay (false);      // it may be waiting for the bar
+    live.end();
+}
+
+void MainComponent::recordPressed (LiveRecorder::Mode mode)
+{
+    if (editor == nullptr) return;
+    if (live.mode() == mode) { playPressed(); return; }
+    if (chain.enabled && ! chain.empty())
+    {
+        setStatus ("Switch the chain off on the Arrange tab first: it plays other patterns than the one shown here.", true);
+        return;
+    }
+    if (! engine.isPlaying() && live.mode() == LiveRecorder::Mode::off) togglePlay();
+    if (! engine.isPlaying() && ! link.enabled()) return;   // no sound card; it has said so
+    live.begin (mode);
+    if (grid.isShowing()) grid.grabKeyboardFocus();         // for the keys 1-8
+    setStatus (LiveRecorder::describe (mode));
+}
+
+void MainComponent::padPlayed (int track)
+{
+    if (editor == nullptr) return;
+    const auto& t = editor->patternKit().pattern.tracks[(size_t) track];
+    engine.playLive (track, t.defaultNote(), t.defaultVelocity(), juce::Time::getMillisecondCounterHiRes());
 }
 
 void MainComponent::showAudioSwitches()
@@ -1541,6 +1597,7 @@ void MainComponent::refreshBankBar()
 void MainComponent::selectBankPattern (int number)
 {
     if (number == bankNumber) return;
+    live.end();
 
     if (activeDump() != nullptr)
     {

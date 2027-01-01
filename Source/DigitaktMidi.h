@@ -79,13 +79,18 @@ public:
     /** The output is the emulated one, running or on its way. */
     bool emulatorOpen() const noexcept { return emulatorOut; }
 
+    static bool isDigitakt (const juce::String& name)
+        { return name.containsIgnoreCase ("digitakt") || name.containsIgnoreCase ("elektron"); }
+    /** What comes in was played on a Digitakt, real or emulated, and not on
+        some other keyboard. Any thread. */
+    bool inputIsDigitakt() const noexcept { return emulatorIn.load() || digitaktIn.load(); }
+
     /** Guesses which port is the Digitakt, so the common case needs no setup. */
     static int indexOfDigitakt (const juce::Array<juce::MidiDeviceInfo>& devices)
     {
         for (int i = 0; i < devices.size(); ++i)
             if (! isEmulator (devices[i])       // never started without being asked
-                && (devices[i].name.containsIgnoreCase ("digitakt")
-                    || devices[i].name.containsIgnoreCase ("elektron")))
+                && isDigitakt (devices[i].name))
                 return i;
         return -1;
     }
@@ -108,6 +113,7 @@ public:
     {
         if (identifier == emulatedDigitakt().identifier) { emulatorIn.store (true); return true; }
         input = juce::MidiInput::openDevice (identifier, this);
+        digitaktIn.store (input != nullptr && isDigitakt (input->getName()));
         if (input != nullptr) { input->start(); return true; }
         return false;
     }
@@ -309,7 +315,7 @@ private:
 
     std::unique_ptr<MidiOut> output;
     bool emulatorOut = false;
-    std::atomic<bool> emulatorIn { false };
+    std::atomic<bool> emulatorIn { false }, digitaktIn { false };
     RawMidiOut rawOut;
     // rawOut is opened on a background thread and used from the
     // message thread, so every touch of it is guarded.

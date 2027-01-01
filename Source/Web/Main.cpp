@@ -131,13 +131,12 @@ int main (int argc, char** argv)
     // The loop sleeps until a request or this timer wakes it.
     struct Regular : juce::Timer
     {
-        explicit Regular (Session& s) : session (s) { startTimer (100); }
+        explicit Regular (Session& s) : session (s) { startTimer (25); }
         void timerCallback() override
         {
             if (quitRequested.load()) { stopTimer(); juce::MessageManager::getInstance()->stopDispatchLoop(); return; }
-            session.engine.takeWrapped();
-            session.stopEmulatorIfAlone();
-            if (++ticks % 20 == 0) session.refreshPorts();
+            session.regular();
+            if (++ticks % 80 == 0) session.refreshPorts();
         }
         Session& session;
         int ticks = 0;

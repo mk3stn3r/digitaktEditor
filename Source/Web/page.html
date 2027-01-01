@@ -34,7 +34,8 @@ nav .right { margin-left:auto; padding:6px 12px; color:var(--dim) }
 header { display:flex; gap:6px 14px; align-items:center; padding:7px 10px; flex-wrap:wrap }
 header label { color:var(--dim); font-size:12px; display:flex; align-items:center; gap:6px }
 header .own,header .own input { color:var(--orange) }
-#play { min-width:64px; font-weight:600 } #play.on { background:var(--orange); color:#16181c; border-color:var(--orange) }
+.transport { display:flex; gap:4px; margin:0 4px } .transport button { width:32px; height:28px; min-height:0; padding:0; display:grid; place-items:center; color:#c8ced6 } .transport svg { width:16px; height:16px; fill:currentColor }
+#play { color:#6fbf73 } #rec,#dub { color:#e0483e } .transport .on { background:currentColor; border-color:currentColor } .transport .on svg { fill:#14161a; stroke:#14161a } #dub svg { fill:none; stroke:currentColor; stroke-width:1.7 } #dub.on svg { fill:none; stroke:#14161a }
 .led { display:flex; gap:2px } .led button { width:32px; height:32px; padding:1px; background:#0d1006; border-color:#3e4722 }
 .led svg { width:100%; height:100%; display:block } .led .on { fill:var(--led) } .led .off { fill:#20260d } .led.empty .on { fill:#7d8f27 }
 #bank { display:flex; gap:8px; align-items:center; margin-bottom:6px } #bankinfo { color:var(--dim); font-size:12px }
@@ -83,7 +84,6 @@ dialog kbd { font:12px monospace; background:var(--field); padding:0 5px; border
 <body>
 <nav id="nav"></nav>
 <header>
-  <button id="play">Play</button>
   <label>Name <input id="name" maxlength="16" size="14" spellcheck="false"></label>
   <label><span id="tempoLabel">Tempo</span> <input id="tempo" type="number" min="30" max="300" step="0.5"></label>
   <label id="lengthBox"><span id="lengthLabel">Length</span> <input id="length" type="number" min="1" max="128"></label>
@@ -92,7 +92,11 @@ dialog kbd { font:12px monospace; background:var(--field); padding:0 5px; border
 <div class="tabs"><button id="tabGrid" class="on">Pattern</button><button id="tabPool">Sample pool</button></div>
 <main>
   <section id="viewGrid">
-    <div id="bank"><div class="led" id="led"></div><button id="save">Save 01</button><span id="bankinfo"></span></div>
+    <div id="bank"><div class="led" id="led"></div><button id="save">Save 01</button><div class="transport">
+      <button id="play" aria-label="Play" title="Play (F5). While recording: play on without recording"><svg viewBox="0 0 16 16"><path d="M4 2.5v11l10-5.5z"/></svg></button>
+      <button id="stop" aria-label="Stop" title="Stop (F5)"><svg viewBox="0 0 16 16"><path d="M3.5 3.5h9v9h-9z"/></svg></button>
+      <button id="rec" aria-label="Record" title="Record (R): play T1-T8 with the keys 1-8 or over MIDI. A track you play starts over empty"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/></svg></button>
+      <button id="dub" aria-label="Overdub" title="Overdub (O): what you play is added to what is there"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3"/><path d="M8 4.6v6.8M4.6 8h6.8"/></svg></button></div><span id="bankinfo"></span></div>
     <div class="scroll"><div id="grid"></div></div>
     <div id="pages"></div>
     <div id="inspect"></div>
@@ -168,7 +172,9 @@ const at = (t, s) => map[t]?.get(s) || [s, 0, null, null, null, 100, null];
 const here = () => at(track, step);
 const edit = (what, value) => send(what, { track, step, value });
 function select(t, s) {
+  const was = track;
   track = clamp(t, 0, 15); step = clamp(s, 0, 127); page = step >> 5;
+  if (track !== was) send("track", { track });
   drawAll();
 }
 function bump(what, by) {
@@ -335,8 +341,7 @@ function drawPool() {
   });
 }
 function drawState() {
-  $("play").textContent = S.playing ? "Stop" : "Play";
-  $("play").className = S.playing ? "on" : "";
+  for (const [id, on] of [["play", S.playing], ["rec", S.rec === 1], ["dub", S.rec === 2]]) $(id).className = on ? "on" : "";
   $("tempoLabel").textContent = S.link.on ? "Link " + S.link.peers : "Tempo";
   $("tempoLabel").style.color = S.link.on ? "var(--orange)" : "";
   if (document.activeElement !== $("tempo")) $("tempo").value = Math.round(S.tempo * 10) / 10;
@@ -526,7 +531,7 @@ function helpDialog() {
   const table = el("table");
   [["Arrows, Space", "Move, trig on / off"], ["PgUp PgDn, Alt+1-4", "Page"], ["n N, v V, l L", "Note, velocity, length down / up"],
    ["p P", "Chance down / up"], ["s S, d", "Step's sample; back to the track's"], ["t T", "Track's sample down / up"],
-   ["< >", "Track's own length"], ["c, C", "Clear step, clear track"], ["F5", "Play / stop"], ["Ctrl+S", "Save the pattern"],
+   ["< >", "Track's own length"], ["c, C", "Clear step, clear track"], ["F5", "Play / stop"], ["1-8", "Play T1-T8"], ["r, o", "Record, overdub what you play"], ["Ctrl+S", "Save the pattern"],
    ["Ctrl+Z, Ctrl+Y", "Undo, redo"], ["Ctrl+G", "Groove"], ["Ctrl+L, Ctrl+K", "Loop, Ableton Link"]]
     .forEach(([k, t]) => table.append(el("tr", {}, el("td", {}, el("kbd", { textContent: k })), el("td", { textContent: t }))));
   dialog("Keyboard shortcuts", [para("Small letters go down, capitals up. Right-click a step for its chance."), table]);
@@ -545,7 +550,7 @@ const menus = {
     ["Clear Step", "c", () => edit("clearStep")], ["Clear Track", "C", () => edit("clearTrack")]],
   View: () => [["Pattern", "", () => pool(false)], ["Sample pool", "", () => pool(true)], 0,
     ...[0, 1, 2, 3].map(i => ["Steps " + (i * 32 + 1) + "-" + (i * 32 + 32), "Alt+" + (i + 1), () => { pool(false); select(track, i * 32 + step % 32) }])],
-  Tools: () => [[S.playing ? "Stop" : "Play", "F5", () => send("play")], ["Loop", "Ctrl+L", () => send("loop", { value: !S.loop }), true, S.loop], 0,
+  Tools: () => [[S.playing ? "Stop" : "Play", "F5", () => send("toggle")], ["Record Notes", "r", () => send("record"), true, S.rec === 1], ["Overdub Notes", "o", () => send("overdub"), true, S.rec === 2], ["Loop", "Ctrl+L", () => send("loop", { value: !S.loop }), true, S.loop], 0,
     ...(S.link.available ? [["Ableton Link", "Ctrl+K", link, true, S.link.on],
       ["Link: Share Play and Stop", "", () => send("linkTransport", { value: !S.link.transport }), true, S.link.transport], 0] : []),
     [S.downloading ? "Stop Download" : "Download from Digitakt...", "", deviceDialog, S.downloading || (S.output >= 0 && S.input >= 0)],
@@ -578,7 +583,7 @@ function buildMenus() {
 addEventListener("keydown", e => {
   if (!P || $("dlg").open) return;
   const ctrl = e.ctrlKey || e.metaKey, k = e.key, run = f => { e.preventDefault(); f() };
-  if (k === "F5" && !ctrl) return run(() => send("play"));
+  if (k === "F5" && !ctrl) return run(() => send("toggle"));
   if (k === "F1") return run(helpDialog);
   if (ctrl) {
     const f = { s: save, z: () => send(e.shiftKey ? "redo" : "undo"), y: () => send("redo"), g: grooveDialog, o: openFile,
@@ -589,8 +594,10 @@ addEventListener("keydown", e => {
   if (e.altKey) { if (k >= "1" && k <= "4") run(() => select(track, (k - 1) * 32 + step % 32)); return }
   if (/INPUT|SELECT/.test(document.activeElement.tagName) || !$("viewPool").hidden) return;
   if (k === " " && document.activeElement.tagName === "BUTTON" && !document.activeElement.classList.contains("track")) return;
+  if (k >= "1" && k <= "8" && k.length === 1) return run(() => e.repeat || send("pad", { value: k - 1 }));
   const T = P.tracks[track];
   const f = {
+    r: () => send("record"), R: () => send("record"), o: () => send("overdub"), O: () => send("overdub"),
     ArrowLeft: () => select(track, step - 1), ArrowRight: () => select(track, step + 1),
     ArrowUp: () => select(track - 1, step), ArrowDown: () => select(track + 1, step),
     PageUp: () => step > 31 && select(track, step - 32), PageDown: () => step < 96 && select(track, step + 32),
@@ -607,7 +614,8 @@ addEventListener("keydown", e => {
   if (f) run(f);
 });
 
-$("play").onclick = () => send("play");
+for (const [id, what] of [["play", "play"], ["stop", "stop"], ["rec", "record"], ["dub", "overdub"]])
+  $(id).onclick = () => { send(what); $(id).blur() };
 $("save").onclick = save;
 $("name").onchange = e => send("name", { value: e.target.value });
 $("tempo").onchange = e => send("tempo", { value: clamp(+e.target.value || 120, 30, 300) });

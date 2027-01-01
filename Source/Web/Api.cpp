@@ -57,6 +57,7 @@ juce::var Api::state (int knownRevision)
     o->setProperty ("rev", session.changes);
     o->setProperty ("version", DTK_VERSION);
     o->setProperty ("playing", e.isPlaying());
+    o->setProperty ("rec", (int) session.live.mode());
     o->setProperty ("step", e.currentStep());
     o->setProperty ("since", (juce::int64) e.stepsSinceStart());
     o->setProperty ("loop", e.isLooping());
@@ -212,7 +213,13 @@ void Api::command (const juce::var& c)
     else if (what == "tempo")       session.setTempo (value);
     else if (what == "undo")        session.undo();
     else if (what == "redo")        session.redo();
-    else if (what == "play")        session.togglePlay();
+    else if (what == "toggle")      session.togglePlay();
+    else if (what == "play")        session.play();
+    else if (what == "stop")        session.stop();
+    else if (what == "record")      session.record (LiveRecorder::Mode::record);
+    else if (what == "overdub")     session.record (LiveRecorder::Mode::overdub);
+    else if (what == "pad")         session.pad (number);
+    else if (what == "track")       session.selectedTrack.store (track);
     else if (what == "loop")        session.engine.setLooping (value);
     else if (what == "select")      session.selectNumber (number);
     else if (what == "save")        session.saveNumber();

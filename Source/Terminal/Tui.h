@@ -30,7 +30,7 @@ private:
         actSettings, actUndo, actRedo, actLength, actTrackLength, actTempo, actName, actClearStep,
         actPattern, actPage1, actPage2, actPage3, actPage4,
         actLoop, actLink, actLinkTransport, actDownload, actReceive, actSend, actDrive, actMidiOut,
-        actEmulator, actEmulatorOff, actEmulatorSetup, actRefresh, actShortcuts, actLog, actAbout
+        actEmulator, actEmulatorOff, actEmulatorSetup, actStart, actStop, actRecord, actOverdub, actRefresh, actShortcuts, actLog, actAbout
     };
     struct MenuItem { juce::String name, key; Action action; int tick; bool enabled; };
 
@@ -88,12 +88,17 @@ private:
 
     int  gridTop() const { return 3; }
     static int cellX (int column);              // column 0-31
+    // Play, stop, record and overdub, in the frame above the grid.
+    static int transportX() { return term::width() - 44; }
+    static int transportWidth (int button) { return button < 2 ? 8 : 7; }
     static int trackY (int track);              // row under gridTop
 
     Session& session;
     View view = View::grid;
     int track = 0, step = 0, page = 0;
     bool quitting = false;
+    int lastPad = 0;
+    juce::uint32 lastPadAt = 0;
 
     // samples view
     bool poolFocused = false;

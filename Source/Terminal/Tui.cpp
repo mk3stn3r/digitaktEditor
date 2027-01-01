@@ -34,8 +34,7 @@ void Tui::run (const std::atomic<bool>& quitRequested)
     auto live = [this, &scanned]
     {
         juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
-        session.engine.takeWrapped();
-        session.stopEmulatorIfAlone();
+        session.regular();
         if (const auto now = juce::Time::getMillisecondCounter(); now - scanned >= 2000)
         {
             scanned = now;
@@ -118,6 +117,13 @@ void Tui::drawGrid()
     put (7, 1, " " + juce::String (p->name()).trim() + (info.unsaved ? " * " : " "), panelBright);
     const auto length = " " + juce::String (p->length()) + " steps ";
     put (width() - length.length() - 2, 1, length, frame);
+
+    const auto mode = session.live.mode();
+    const bool lit[] = { session.engine.isPlaying(), false, mode == LiveRecorder::Mode::record, mode == LiveRecorder::Mode::overdub };
+    const char* const signs[] = { glyph ("►", ">"), glyph ("■", "#"), glyph ("●", "o"), glyph ("●", "o") };
+    const char* const words[] = { " Play ", " Stop ", " Rec ", "+Dub " };
+    for (int i = 0, x = transportX(); i < 4; x += transportWidth (i++))
+        put (x, 1, " " + u (signs[i]) + words[i], ! lit[i] ? panelBright : i == 0 ? menuCursor : error);
 
     const auto& pk = p->patternKit();
     auto& groove = session.groove();
@@ -374,6 +380,7 @@ void Tui::select (int t, int s)
     track = juce::jlimit (0, 15, t);
     step  = juce::jlimit (0, steps * pages - 1, s);
     page  = step / steps;
+    session.selectedTrack.store (track);
 }
 
 void Tui::bump (const char* field, int by)
@@ -464,6 +471,18 @@ bool Tui::gridKey (int key)
             change ([&] { p->setSampleSlot (track, juce::jlimit (0, 127, p->sampleSlot (track)
                                                                          + (key == 'T' ? 1 : -1))); });
             return true;
+        case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8':
+        {
+            // A terminal does not say when a key is let go. One that is held
+            // repeats faster than anybody plays.
+            const auto now = juce::Time::getMillisecondCounter();
+            if (key != lastPad || now - lastPadAt > 60) session.pad (key - '1');
+            lastPad = key;
+            lastPadAt = now;
+            return true;
+        }
+        case 'r': case 'R': perform (actRecord); return true;
+        case 'o': case 'O': perform (actOverdub); return true;
         case 'c': perform (actClearStep); return true;
         case 'C': perform (actClearTrack); return true;
         case '<': changeTrackLength (-1); return true;
@@ -483,6 +502,12 @@ void Tui::clickGrid (int x, int y)
         return;
     }
     if (y == 1 && x >= 2 && x < 6) { pickNumber(); return; }
+    if (y == 1)
+    {
+        static const Action actions[] = { actStart, actStop, actRecord, actOverdub };
+        for (int i = 0, at = transportX(); i < 4; at += transportWidth (i++))
+            if (x >= at && x < at + transportWidth (i)) { perform (actions[i]); return; }
+    }
     const int row = y - gridTop();
     if (row < 0 || row == 8 || row > 16) return;
     const int t = row < 8 ? row : row - 1;
@@ -621,6 +646,8 @@ std::vector<Tui::MenuItem> Tui::menu (int index)
         case 3: {
             std::vector<MenuItem> m {
                 { s.engine.isPlaying() ? "Stop" : "Play", "F5", actPlay, -1, true },
+                { "Record Notes", "r", actRecord, s.live.mode() == LiveRecorder::Mode::record, true },
+                { "Overdub Notes", "o", actOverdub, s.live.mode() == LiveRecorder::Mode::overdub, true },
                 { "Loop", "Ctrl+L", actLoop, s.engine.isLooping(), true }, line };
             if (LinkSync::available())
             {
@@ -739,6 +766,10 @@ void Tui::perform (Action a)
         case actLoadNumber: pickNumber(); break;
         case actGroove:     editGroove(); break;
         case actPlay:       session.togglePlay(); break;
+        case actStart:      session.play(); break;
+        case actStop:       session.stop(); break;
+        case actRecord:     session.record (LiveRecorder::Mode::record); break;
+        case actOverdub:    session.record (LiveRecorder::Mode::overdub); break;
         case actPage:       view = View::grid; select (track, (step + steps) % (steps * pages)); break;
         case actSamples:    view = view == View::samples ? View::grid : View::samples; break;
         case actPattern:    view = View::grid; break;
@@ -1053,6 +1084,8 @@ void Tui::help()
         " Ctrl+O     open              Ctrl+N  new\n"
         " Ctrl+Z Y   undo, redo        Ctrl+G  groove\n"
         " F5         play / stop       Ctrl+L  loop\n"
+        " r          record notes      o       overdub: add notes\n"
+        " 1-8        play T1-T8\n"
         " Ctrl+K     Ableton Link      F7      samples\n"
         " Ctrl+E     export MIDI       Ctrl+W  export WAV\n"
         " Ctrl+D     download          Ctrl+U  send\n"

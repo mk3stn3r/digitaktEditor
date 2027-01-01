@@ -138,6 +138,7 @@ set(DTK_SHARED_SOURCES
     Source/TrackLengths.cpp
     Source/GrooveMidi.cpp
     Source/LinkSync.cpp
+    Source/LiveRecorder.cpp
     Source/Log.cpp
     Source/PatternJson.cpp
     Source/PatternRenderer.cpp
@@ -427,6 +428,9 @@ if(DTK_BUILD_TUI OR DTK_BUILD_WEB)
     add_executable(TestSync Tests/TestSync.cpp Source/Web/HttpServer.cpp)
     target_link_libraries(TestSync PRIVATE dtk_headless)
     add_test(NAME sync COMMAND TestSync)
+    add_executable(TestLiveRecord Tests/TestLiveRecord.cpp)
+    target_link_libraries(TestLiveRecord PRIVATE dtk_headless)
+    add_test(NAME liverecord COMMAND TestLiveRecord)
 
     # The emulated Digitakt: its processor, its board and its place among the
     # MIDI ports. With DIGITAKT_OS=file.syx it also runs that operating system.

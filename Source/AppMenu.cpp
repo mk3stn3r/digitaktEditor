@@ -22,7 +22,7 @@ namespace
         cmdTab = 0x1201,        // + tab index
         cmdPage = 0x1301,       // + page index
 
-        cmdPlay = 0x1401, cmdLoop, cmdFollow, cmdLink, cmdLinkTransport, cmdDownload, cmdReceive, cmdSend, cmdProbe, cmdEmulator, cmdEmulatorSetup,
+        cmdPlay = 0x1401, cmdRecord, cmdOverdub, cmdLoop, cmdFollow, cmdLink, cmdLinkTransport, cmdDownload, cmdReceive, cmdSend, cmdProbe, cmdEmulator, cmdEmulatorSetup,
 
         cmdMinimise = 0x1501, cmdFullScreen, cmdResetSize, cmdInstruments,
 
@@ -38,6 +38,9 @@ namespace
     const char* const gridKeys[][2] = {
         { "Arrows",  "Move the selection; past the edge turns the page" },
         { "Space",   "Trig on / off" },
+        { "1 - 8",   "Play T1-T8" },
+        { "r",       "Record what you play; a track starts over empty" },
+        { "o",       "Overdub: add what you play" },
         { "n / N",   "Note down / up" },
         { "v / V",   "Velocity down / up" },
         { "l / L",   "Step length down / up" },
@@ -93,7 +96,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             m.addSeparator();
             for (int i = 0; i < PatternGrid::numPages; ++i) add ({ cmdPage + i });
             break;
-        case 3: add ({ cmdPlay, cmdLoop });
+        case 3: add ({ cmdPlay, cmdRecord, cmdOverdub, cmdLoop });
                 if (host != nullptr)          add ({ cmdFollow });
                 else if (link.available())    add ({ 0, cmdLink, cmdLinkTransport });
                 add ({ 0, cmdDownload, cmdReceive, cmdSend, cmdProbe });
@@ -115,7 +118,7 @@ void MainComponent::getAllCommands (juce::Array<juce::CommandID>& ids)
                     cmdExportMidi, cmdExportWav, cmdSettings, cmdUndo, cmdRedo, cmdGroove });
     for (int i = 0; i < tabs.getNumTabs(); ++i)       ids.add (cmdTab + i);
     for (int i = 0; i < PatternGrid::numPages; ++i)   ids.add (cmdPage + i);
-    ids.addArray ({ cmdPlay, cmdLoop, cmdDownload, cmdReceive, cmdSend, cmdProbe,
+    ids.addArray ({ cmdPlay, cmdRecord, cmdOverdub, cmdLoop, cmdDownload, cmdReceive, cmdSend, cmdProbe,
                     cmdResetSize, cmdInstruments, cmdShortcuts, cmdShowLog, cmdAbout });
 
     // Quitting and the window itself are the DAW's business in a plugin.
@@ -163,6 +166,12 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
 
         case cmdPlay:       set (engine.isPlaying() ? "Stop" : "Play", 3,
                                  juce::KeyPress::F5Key); return;
+        case cmdRecord:     set ("Record Notes", 3);
+                            info.setTicked (live.mode() == LiveRecorder::Mode::record);
+                            info.setActive (havePattern); return;
+        case cmdOverdub:    set ("Overdub Notes", 3);
+                            info.setTicked (live.mode() == LiveRecorder::Mode::overdub);
+                            info.setActive (havePattern); return;
         case cmdLoop:       set ("Loop", 3, 'l', ctrl);
                             info.setTicked (engine.isLooping()); return;
         case cmdFollow:     set ("Follow the DAW's Transport", 3);
@@ -248,6 +257,8 @@ bool MainComponent::perform (const InvocationInfo& invocation)
         case cmdGroove:     showGroovePanel(); return true;
 
         case cmdPlay:       togglePlay(); return true;
+        case cmdRecord:     recordPressed (LiveRecorder::Mode::record); return true;
+        case cmdOverdub:    recordPressed (LiveRecorder::Mode::overdub); return true;
         case cmdLoop:       engine.setLooping (! engine.isLooping());
                             setStatus (engine.isLooping() ? "Loop on." : "Loop off - plays once and stops.");
                             return true;

@@ -43,6 +43,8 @@ has and has not been tried there.
 - **99 patterns** behind an LED-style selector, saved as readable JSON. A new
   pattern comes in at the end of the running one.
 - Undo and redo over 100 steps, with a drag counted as one.
+- **Play, Stop, Record and Overdub** above the grid: play notes into the pattern
+  with the keys 1-8, a MIDI keyboard, the Digitakt's trig keys or from a DAW.
 - MIDI file import.
 
 **Sound**
@@ -465,7 +467,7 @@ number, value - so check your model's manual for the number you want.
 ## Standalone mode
 
 Nothing here needs the instrument. Open or create a pattern, drop audio files
-onto the **Sample pool** tab, and press `F5` (**Tools > Play**).
+onto the **Sample pool** tab, and press Play above the grid, or `F5`.
 
 The pool mirrors the Digitakt's 128 slots. A pattern refers to slots by number,
 so the pool is what gives those numbers meaning locally. Slots the loaded
@@ -811,7 +813,7 @@ The switches are `DTK_BUILD_X11` (on), `DTK_BUILD_TUI`, `DTK_BUILD_WEB`,
 | **File** | New, Open, Save, Save As, Save as Pattern NN, Import MIDI, Export MIDI, Export WAV, Settings (`Ctrl+,`), Quit |
 | **Edit** | Undo, Redo, Groove |
 | **View** | The eight tabs (`Ctrl+1` to `Ctrl+8`) and the four step pages (`Alt+1` to `Alt+4`) |
-| **Tools** | Play (`F5`), Loop, Ableton Link (`Ctrl+K`), Download, Receive, Send, Probe, Emulated Digitakt |
+| **Tools** | Play (`F5`), Record Notes, Overdub Notes, Loop, Ableton Link (`Ctrl+K`), Download, Receive, Send, Probe, Emulated Digitakt |
 | **Window** | Minimise, Full Screen (`F11`), Default Size |
 | **Help** | Keyboard Shortcuts (`F1`), Show Log File, About |
 
@@ -898,6 +900,23 @@ step's own sample (`s` / `S`) goes before it.
 | `l` / `L` | length down / up | `c` | clear this step's locks |
 | `s` / `S` | sample slot of the step down / up | `d` | remove the sample lock |
 | `t` / `T` | sample slot of the track down / up | `C` | clear track |
+| `1`-`8` | play T1-T8 | `r`, `o` | record, overdub |
+
+### Recording notes
+
+**Record** and **Overdub** write what is played into the steps while the pattern
+runs. With Record a track starts over empty at the first note played on it; with
+Overdub notes are added. A take is one step of undo.
+
+- A note goes to the step that sounds nearest to it, with the track's swing,
+  shift and own length. The output delay the sound card reports is taken off.
+- It is written once its step has gone by, so a note played a little early does
+  not sound twice.
+- From a Digitakt, trig keys arrive when `PORT CONFIG > TRIG KEY DST` is INT+EXT:
+  on the auto channel (14) the note names the track, with OUTPUT CH = TRK CH the
+  channel does. Notes its M tracks send from the same pattern are left out.
+  Any other MIDI input plays the selected track.
+- In the browser the way through the network comes on top and is not allowed for.
 
 ### Uploading samples
 
@@ -989,6 +1008,7 @@ Sound
   Recorder             capture, trimming, rate conversion, stem names (no JUCE)
   RecordController     the engine's audio tap and the stem writers
   LinkSync             Ableton Link as a clock for the engine
+  LiveRecorder         notes played by hand, into the steps
   SoundSettings        settings.xml, shared by the standalone versions
 
 Digitakt
@@ -1070,12 +1090,13 @@ docs
 | TestSampleImport | 15 | downmix, resampling, header |
 | TestFirmware | 46 | OS file check |
 | TestSync | 43 | following a DAW, notes from it, two Link programs, web access rules |
+| TestLiveRecord | 33 | playing notes in: steps, record and overdub, swing, sources |
 | TestEmulator | 34 (62) | the emulated Digitakt: processor, +Drive, OS file, MIDI; in brackets with an OS file |
 | TestDigiemu | 3 (48) | digiemu.vst3 like in a DAW: rates, tempo, saving; in brackets with an OS file |
 | TestPlugin | 15 | loads the finished VST3 like a DAW does |
 
-824 checks in total. `./build.sh all digiemu-vst --tests` runs all 19 suites;
-TestSync, TestEmulator, TestPlugin and TestDigiemu come with the versions they
+857 checks in total. `./build.sh all digiemu-vst --tests` runs all 20 suites;
+TestSync, TestLiveRecord, TestEmulator, TestPlugin and TestDigiemu come with the versions they
 test. The last two lines of the table do much more with the variable
 `DIGITAKT_OS` set to Elektron's OS file, and `DIGITAKT_OS2` to another version. The rack tests
 use stand-in plugins that report more than stereo and change channel count

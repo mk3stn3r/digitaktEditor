@@ -32,6 +32,11 @@ Session::Session()
     midi.setListener (this);
     requester.setListener (this);
 
+    live.pattern     = [this] { return editor.get(); };
+    live.groove      = [this]() -> dtk::Groove& { return grooveState; };
+    live.aboutToEdit = [this] { history.breakCoalescing(); aboutToEdit(); };
+    live.edited      = [this] { edited(); };
+
     std::unique_ptr<juce::XmlElement> device;
     sound = SoundSettings::load (SoundSettings::file(), device);
     engine.setGain (sound.gain);
@@ -99,13 +104,13 @@ void Session::edited()
 
 void Session::undo()
 {
-    if (auto s = history.undo (capture())) { apply (*s); say ("Undo."); }
+    if (auto s = history.undo (capture())) { apply (*s); live.newUndoStep(); say ("Undo."); }
     else say ("Nothing to undo.");
 }
 
 void Session::redo()
 {
-    if (auto s = history.redo (capture())) { apply (*s); say ("Redo."); }
+    if (auto s = history.redo (capture())) { apply (*s); live.newUndoStep(); say ("Redo."); }
     else say ("Nothing to redo.");
 }
 
@@ -124,6 +129,7 @@ bool Session::take (std::vector<dtk::ElkDump> fresh, const juce::String& what)
         if (fresh[i].patternKit.has_value()) index = (int) i;
     if (index < 0) { say (what + " contains no pattern.", true); return false; }
 
+    live.end();
     editor.reset();
     dumps = std::move (fresh);
     active = index;
@@ -313,6 +319,7 @@ void Session::selectNumber (int n)
     if (n == bankNumber) return;
     if (dump() != nullptr)
     {
+        live.end();
         editor.reset();
         parked[bankNumber] = { std::move (dumps), grooveState, currentFile, dirty, bankDirty, fromBank };
         dumps.clear();
@@ -520,6 +527,49 @@ void Session::togglePlay()
     engine.start();
     say (pool.numLoaded() == 0 ? "Playing, but no samples are loaded - F7 loads some."
                                : "Playing at " + juce::String (tempo(), 1) + " BPM.");
+}
+
+void Session::play()
+{
+    if (live.mode() != LiveRecorder::Mode::off)
+    {
+        live.end();
+        say (LiveRecorder::describe (LiveRecorder::Mode::off));
+    }
+    if (! engine.isPlaying()) togglePlay();
+}
+
+void Session::stop()
+{
+    if (engine.isPlaying()) togglePlay();
+    else if (link.enabled()) link.requestPlay (false);      // it may be waiting for the bar
+    live.end();
+}
+
+void Session::record (LiveRecorder::Mode mode)
+{
+    if (editor == nullptr) return;
+    if (live.mode() == mode) { play(); return; }
+    if (! engine.isPlaying() && live.mode() == LiveRecorder::Mode::off) togglePlay();
+    if (! audioOpen) return;                                // it has said so
+    live.begin (mode);
+    say (LiveRecorder::describe (mode));
+}
+
+void Session::pad (int track)
+{
+    if (editor == nullptr || track < 0 || track > 7) return;
+    const auto& t = editor->patternKit().pattern.tracks[(size_t) track];
+    engine.playLive (track, t.defaultNote(), t.defaultVelocity(), juce::Time::getMillisecondCounterHiRes());
+}
+
+void Session::regular()
+{
+    engine.takeWrapped();
+    stopEmulatorIfAlone();
+    const auto was = live.mode();
+    live.service();
+    if (live.mode() != was) ++changes;
 }
 
 void Session::setLink (bool on)
